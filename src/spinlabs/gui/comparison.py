@@ -17,6 +17,8 @@ import matplotlib
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 
+from spinlabs import pipeline
+from spinlabs.figure_style import paper_style, to_paper_layout
 from spinlabs.gui import production_plots as pplots
 from spinlabs.gui.plots import message_figure
 from spinlabs.gui.production import (
@@ -40,6 +42,18 @@ from spinlabs.gui.widgets import FigureHost, ReportData, ScrollableFrame, _fmt, 
 
 VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1")
 _POLL_MS = 400
+_SCHEME_GROUP = "scheme:"  # iid prefix of the entry list's scheme groups (AO, UO, FD)
+_SCHEME_ORDER = ("AO", "UO", "FD")
+
+
+def entry_scheme(package: ProductionPackage) -> str:
+    """The scheme label of a package's method: AO, UO or FD (spinlabs.methods), else the method itself."""
+    from spinlabs.methods import METHODS, normalize_calc_method
+
+    method = METHODS.get(normalize_calc_method(package.method)) if package.method else None
+    return method.label if method is not None else (package.method or "other")
+
+
 _PLAIN_CHANNELS = {"d0": "Δ0 (V00)", "d1": "Δ1 (V0±)", "d2": "Δ2 (V±)"}
 QUOTE_T = (100.0, 300.0)
 
@@ -49,6 +63,7 @@ class Entry:
     package: ProductionPackage
     session: ProductionSession
     color: str
+    hidden: bool = False  # left out of every view and the report, keeping its colour and place
 
 
 class ComparisonTab(ttk.Frame):
@@ -71,6 +86,7 @@ class ComparisonTab(ttk.Frame):
         self.experiment_off: set[str] = set(EXPERIMENT_OFF_BY_DEFAULT)  # series (ExperimentSeries.key) left out
         self._experiment_cache: dict[str, list] = {}  # defect -> its experimental series
         self._experiment_errors: dict[str, str] = {}
+        self.experiment_open: set[str] = set()  # defects whose experiment dropdown is open
         self._poll_after: str | None = None
         self._last_keys: dict[int, tuple | None] = {i: None for i in range(len(VIEWS))}
         self._build()
@@ -81,13 +97,11 @@ class ComparisonTab(ttk.Frame):
     # -- widgets ----------------------------------------------------------------------------------------
 
     def _build(self) -> None:
-        panes = tk.PanedWindow(self, orient=tk.HORIZONTAL, sashwidth=6, sashrelief=tk.FLAT,
-                               background=self.app.palette.background, borderwidth=0)
-        panes.pack(fill=tk.BOTH, expand=True)
-        side = ttk.Frame(panes, style="Card.TFrame", width=300)
-        panes.add(side, minsize=260, width=300)
-        self.nested = ttk.Notebook(panes)
-        panes.add(self.nested, stretch="always")
+        # The entries, view options and production settings live in the app's View sidebar tab, which shows
+        # this panel while this comparison is the open tab (ConvergenceApp._show_view_panel)
+        self.controls = ttk.Frame(self.app.view_tab, style="Card.TFrame")
+        self.nested = ttk.Notebook(self)
+        self.nested.pack(fill=tk.BOTH, expand=True)
         self.hosts = []
         for name in VIEWS:
             host = FigureHost(self.nested)
@@ -95,23 +109,31 @@ class ComparisonTab(ttk.Frame):
             self.hosts.append(host)
         self.nested.bind("<<NotebookTabChanged>>", lambda _e: self.render_current())
 
-        scroll = ScrollableFrame(side, palette=self.app.palette)
+        scroll = self._scroll = ScrollableFrame(self.controls, palette=self.app.palette)
         scroll.pack(fill=tk.BOTH, expand=True)
         body = scroll.content
         tip = self.app._tip
 
         box = ttk.LabelFrame(body, text="Entries")
         box.pack(fill=tk.X, padx=6, pady=4)
-        self.entry_tree = ttk.Treeview(box, columns=("entry", "status"), show="headings", height=6,
+        self._show_icons = (self.app._checkbox_image(False), self.app._checkbox_image(True))
+        self.entry_tree = ttk.Treeview(box, columns=("entry", "status"), show=("tree", "headings"), height=6,
                                        selectmode="extended")
+        self.entry_tree.heading("#0", text="Show")
+        self.entry_tree.column("#0", width=110, stretch=False, anchor=tk.W)
+        self.entry_tree.tag_configure("hidden", foreground="#9aa0a6")
+        self.entry_tree.tag_configure("group", font=(self.app.family, 9, "bold"))
+        self.entry_groups_closed: set[str] = set()  # scheme groups of the entry list left closed
         self.entry_tree.heading("entry", text="Entry")
         self.entry_tree.heading("status", text="Status")
-        self.entry_tree.column("entry", width=170, anchor=tk.W)
+        self.entry_tree.column("entry", width=150, anchor=tk.W)
         self.entry_tree.column("status", width=80, anchor=tk.W)
         self.entry_tree.pack(fill=tk.X, padx=4, pady=4)
-        tip(self.entry_tree, "The packages compared in this tab, one colour each. Add them from the Production tab; "
-                             "drag an entry to reorder (legends follow the order; the first entry is the T1 "
-                             "ratio reference).")
+        tip(self.entry_tree, "The packages compared in this tab, one colour each. Add them from the Data tab (Production); "
+                             "grouped by scheme (AO, UO, FD). Click Show to hide an entry from the views and the "
+                             "report (it keeps its colour and place), a scheme's checkbox for all of its entries, its "
+                             "name to open or close it; drag an entry onto another to reorder (legends follow the order; the first shown entry is "
+                             "the T1 ratio reference).")
         self._drag: str | None = None
         self._dragged = False
         self.entry_tree.bind("<ButtonPress-1>", self._drag_start, add="+")
@@ -122,6 +144,10 @@ class ComparisonTab(ttk.Frame):
         remove = ttk.Button(row, text="Remove", command=self.remove_selected)
         remove.pack(side=tk.LEFT, expand=True, fill=tk.X)
         tip(remove, "Remove the selected entries from this comparison.")
+        toggle = ttk.Button(row, text="Hide/show", command=self.toggle_selected)
+        toggle.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(4, 0))
+        tip(toggle, "Hide the selected entries from the views and the report, or show them again when all of them "
+                    "are hidden.")
         add_file = ttk.Button(row, text="Add file…", command=self.add_file)
         add_file.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(4, 0))
         tip(add_file, "Add a packaged ZFS file that is not in the registry.")
@@ -179,7 +205,11 @@ class ComparisonTab(ttk.Frame):
         state = ttk.Combobox(box, textvariable=self.state_var, state="readonly", values=T1_STATES)
         state.pack(fill=tk.X, padx=6, pady=2)
         state.bind("<<ComboboxSelected>>", lambda _e: self._on_option())
-        tip(state, "Lowest |m_s|: m_s = 0 (S = 1) or ±1/2 (S = 3/2), the optically pumped state of NV- and V2.")
+        tip(state, "The state whose T1 the T1 view shows:\n"
+                   "lowest |m_s|: m_s = 0 (S = 1) or ±1/2 (S = 3/2), the optically pumped state of NV- and V2\n"
+                   "highest |m_s|: m_s = +1 (S = 1) or ±3/2 (S = 3/2)\n"
+                   "m_s = -S: m_s = -1 (S = 1; differs from +1 only in a magnetic field); for S = 3/2 the "
+                   "±3/2 doublet, as highest |m_s|")
         self.ratio_var = tk.BooleanVar(value=self.ratio)
         ratio = ttk.Checkbutton(box, text="T1 relative to the first entry", variable=self.ratio_var,
                                 command=self._on_option)
@@ -203,9 +233,29 @@ class ComparisonTab(ttk.Frame):
                   "views. Rates: Ω in the Δ1 panels (m_s 1 → 0), γ in the Δ2 panels (1 → −1). T1: the measured "
                   "T1 / 1/T1 data (an optically pumped polarization: drawn for the lowest |m_s|) and T1 of the "
                   "chosen initial state solved from a source's Ω and γ.")
-        self.experiment_box = ttk.Frame(box, style="Card.TFrame")
-        self.experiment_box.pack(fill=tk.X, padx=12, pady=(0, 2))
-        self.experiment_vars: dict[str, tk.BooleanVar] = {}
+        row = ttk.Frame(box, style="Card.TFrame")
+        row.pack(fill=tk.X, padx=6, pady=(2, 0))
+        folder = ttk.Button(row, text="Folder…", command=self.choose_experiment_dir)
+        folder.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        tip(folder, "Choose the experimental-data folder: one subfolder per defect (NV/, V_Si/, …) with the CSV "
+                    "files. Applies to every comparison and is remembered.")
+        default = ttk.Button(row, text="Default", command=lambda: self.app.set_experiment_dir(None))
+        default.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(4, 0))
+        tip(default, "Find experimental_data/<defect> again in the working directory or next to the packages.")
+        self.experiment_dir_label = ttk.Label(box, style="CardMuted.TLabel", wraplength=260)
+        self.experiment_dir_label.pack(anchor=tk.W, padx=6, pady=(2, 2))
+        # one group row per defect (its checkbox: all of its series; "n/N on"), a checkbox row per series
+        self.experiment_tree = ttk.Treeview(box, show="tree", selectmode="none", height=2)
+        self.experiment_tree.column("#0", width=260, anchor=tk.W)
+        self.experiment_tree.tag_configure("group", font=(self.app.family, 9, "bold"))
+        self.experiment_tree.tag_configure("off", foreground="#9aa0a6")
+        self.experiment_tree.pack(fill=tk.X, padx=6, pady=(0, 4))
+        self.experiment_tree.bind("<ButtonRelease-1>", self._on_experiment_click)
+        self.experiment_tree.bind("<<TreeviewOpen>>", lambda _e: self.after_idle(self._experiment_opened))
+        self.experiment_tree.bind("<<TreeviewClose>>", lambda _e: self.after_idle(self._experiment_opened))
+        tip(self.experiment_tree, "One group per defect: click a series to draw it or not, a defect's checkbox for "
+                                  "all of its series, its name to open or close it.")
+        self._experiment_items: dict[str, list] = {}  # defect -> its series
 
         box = ttk.LabelFrame(body, text="Temperatures (K)")
         box.pack(fill=tk.X, padx=6, pady=4)
@@ -223,11 +273,15 @@ class ComparisonTab(ttk.Frame):
         self.pairs_var = tk.StringVar(value=self.settings.pairs)
         pairs = ttk.Combobox(box, textvariable=self.pairs_var, state="readonly", values=PAIR_TREATMENTS)
         pairs.pack(fill=tk.X, padx=6, pady=2)
-        tip(pairs, "sqrt: computed pairs + geometric-mean fill (production); see spinlabs.pipeline.PAIR_MODES.")
+        tip(pairs, "Which second-order pairs (l, l') the couplings use:\n" + "\n".join(
+            f"{name}: {text}" for name, text in pipeline.PAIR_MODES.items()))  # every option, not just one
         ttk.Label(box, text="Direct (one-phonon) rate", style="Card.TLabel").pack(anchor=tk.W, padx=6)
         self.direct_var = tk.StringVar(value=self.settings.direct)
-        ttk.Combobox(box, textvariable=self.direct_var, state="readonly", values=DIRECT_MODELS).pack(
-            fill=tk.X, padx=6, pady=2)
+        direct = ttk.Combobox(box, textvariable=self.direct_var, state="readonly", values=DIRECT_MODELS)
+        direct.pack(fill=tk.X, padx=6, pady=2)
+        tip(direct, "The one-phonon (direct) rate at the spin gap, far below the supercell's phonons:\n"
+                    "debye: J(E) = C E^3, C fitted to the folded acoustic modes (production)\n"
+                    "gaussian: the Gaussian-smeared one-phonon spectral function at the gap (depends on σ)")
         self.mirror_var = tk.BooleanVar(value=self.settings.mirror_projection)
         mirror = ttk.Checkbutton(box, text="Mirror projection", variable=self.mirror_var)
         mirror.pack(anchor=tk.W, padx=6, pady=1)
@@ -273,6 +327,31 @@ class ComparisonTab(ttk.Frame):
         self.sync_controls()
         self.invalidate()
         self.render_current()
+
+    @property
+    def shown(self) -> list[Entry]:
+        """The entries the views and the report draw, in entry order."""
+        return [e for e in self.entries if not e.hidden]
+
+    def set_hidden(self, keys, hidden: bool) -> None:
+        keys = set(keys)
+        changed = False
+        for entry in self.entries:
+            if entry.package.key in keys and entry.hidden != hidden:
+                entry.hidden, changed = hidden, True
+        if changed:
+            self.update_entry_tree()
+            self.invalidate()
+            self.render_current()
+            self.app._save_state()
+
+    def toggle_selected(self) -> None:
+        """Hide the selected entries, or show them if all of them are hidden."""
+        chosen = set(self.entry_tree.selection())
+        groups = {iid[len(_SCHEME_GROUP):] for iid in chosen if iid.startswith(_SCHEME_GROUP)}
+        selected = [e for e in self.entries if e.package.key in chosen or entry_scheme(e.package) in groups]
+        if selected:
+            self.set_hidden([e.package.key for e in selected], not all(e.hidden for e in selected))
 
     def _selected_entry(self) -> Entry | None:
         selection = self.entry_tree.selection()
@@ -331,18 +410,42 @@ class ComparisonTab(ttk.Frame):
 
     # -- drag to reorder --------------------------------------------------------------------------------
 
-    def _drag_start(self, event) -> None:
-        self._drag = self.entry_tree.identify_row(event.y) or None
+    def _drag_start(self, event):
+        tree = self.entry_tree
+        row = tree.identify_row(event.y)
+        if row.startswith(_SCHEME_GROUP):
+            self._drag, self._dragged = None, False
+            element = tree.identify_element(event.x, event.y)
+            if "indicator" in element:
+                self.after_idle(self._entry_groups_changed)
+                return None  # the tree itself opens or closes the group
+            if tree.identify_column(event.x) == "#0" and "image" in element:  # Show for the whole scheme
+                members = [e for e in self.entries if entry_scheme(e.package) == row[len(_SCHEME_GROUP):]]
+                self.set_hidden([e.package.key for e in members], not any(e.hidden for e in members))
+            else:
+                tree.item(row, open=not tree.item(row, "open"))
+                self._entry_groups_changed()
+            return "break"
+        if row and tree.identify_column(event.x) == "#0":  # the Show checkbox: toggle, no drag
+            entry = next((e for e in self.entries if e.package.key == row), None)
+            if entry is not None:
+                self.set_hidden([row], not entry.hidden)
+            self._drag, self._dragged = None, False
+            return "break"
+        self._drag = row or None
         self._dragged = False
+        return None
 
     def _drag_motion(self, event) -> None:
         if self._drag is None:
             return
         target = self.entry_tree.identify_row(event.y)
-        if not target or target == self._drag:
+        if not target or target == self._drag or target.startswith(_SCHEME_GROUP):
             return
-        self.move_entry(self._drag, self.entry_tree.index(target), redraw=False)
-        self._dragged = True
+        index = next((i for i, e in enumerate(self.entries) if e.package.key == target), None)
+        if index is not None:  # to the target's place in the entry order (legends follow it)
+            self.move_entry(self._drag, index, redraw=False)
+            self._dragged = True
 
     def _drag_end(self, _event) -> None:
         dragged, self._drag, self._dragged = self._dragged, None, False
@@ -365,7 +468,7 @@ class ComparisonTab(ttk.Frame):
         index = max(0, min(index, len(self.entries) - 1))
         entry = self.entries.pop(position)
         self.entries.insert(index, entry)
-        self.entry_tree.move(key, "", index)
+        self.update_entry_tree()
         labels = [e.package.long_label for e in self.entries]
         self.map_combo["values"] = labels
         self.map_var.set(labels[self.map_entry] if labels else "")
@@ -395,7 +498,8 @@ class ComparisonTab(ttk.Frame):
             defect = entry.package.defect
             if defect not in self._experiment_cache:
                 try:
-                    self._experiment_cache[defect] = experimental_series(defect, near=entry.package.path)
+                    self._experiment_cache[defect] = experimental_series(defect, near=entry.package.path,
+                                                                         root=self.app.state.experiment_dir)
                 except Exception as exc:  # noqa: BLE001 -- an unreadable CSV: reported in Details
                     self._experiment_cache[defect] = []
                     self._experiment_errors[defect] = f"{type(exc).__name__}: {exc}"
@@ -435,35 +539,99 @@ class ComparisonTab(ttk.Frame):
             out.append((legend, marker, color, x, y))
         return out
 
+    def choose_experiment_dir(self) -> None:
+        from tkinter import filedialog
+
+        path = filedialog.askdirectory(title="Experimental-data folder (one subfolder per defect)",
+                                       initialdir=self.app.state.experiment_dir or str(Path.cwd()), mustexist=True)
+        if path:
+            self.app.set_experiment_dir(path)
+
+    def reload_experiment(self) -> None:
+        """Read the experimental data again (another folder chosen) and redraw."""
+        self._experiment_cache.clear()
+        self._experiment_errors.clear()
+        self._rebuild_experiment_list()
+        self.invalidate()
+        self.render_current()
+
     def _rebuild_experiment_list(self) -> None:
-        for child in self.experiment_box.winfo_children():
-            child.destroy()
-        self.experiment_vars = {}
+        """The experiment tree: a group row per defect, a checkbox row per series (iid: the series key)."""
+        tree = self.experiment_tree
+        tree.delete(*tree.get_children())
+        chosen = self.app.state.experiment_dir
+        self.experiment_dir_label.configure(
+            text=f"Folder: {chosen}" if chosen else "Folder: experimental_data/ next to the packages (default)")
         series = self.experiment_series()
         markers = self._experiment_markers()
+        self._experiment_items = {}
         if not series:
             text = "No experimental data for these defects." if self.entries else "Add entries first."
-            ttk.Label(self.experiment_box, text=text, style="CardMuted.TLabel").pack(anchor=tk.W)
+            tree.insert("", tk.END, text=text, tags=("off",))
+            tree.configure(height=1)
             return
-        many = len({s.defect for s in series}) > 1
         for s in series:
-            var = tk.BooleanVar(value=s.key not in self.experiment_off)
-            kind = {"omega": "rate, Δ1", "gamma": "rate, Δ2"}.get(s.kind, "T1")
-            text = f"{markers[s.key]}  {s.defect + ': ' if many else ''}{s.legend} ({kind})"
-            ttk.Checkbutton(self.experiment_box, text=text, variable=var, command=self._on_experiment).pack(
-                anchor=tk.W, pady=0)
-            self.experiment_vars[s.key] = var
-        state = "normal" if self.show_experiment else "disabled"
-        for child in self.experiment_box.winfo_children():
-            child.configure(state=state)
+            self._experiment_items.setdefault(s.defect, []).append(s)
+        for defect, items in self._experiment_items.items():
+            tree.insert("", tk.END, iid=f"defect:{defect}", open=defect in self.experiment_open, tags=("group",))
+            for s in items:
+                kind = {"omega": "rate, Δ1", "gamma": "rate, Δ2"}.get(s.kind, "T1")
+                tree.insert(f"defect:{defect}", tk.END, iid=s.key, text=f"{markers[s.key]}  {s.legend} ({kind})")
+        self._refresh_experiment_controls()
+
+    def _refresh_experiment_controls(self) -> None:
+        """Checkboxes, counts and the greyed-out look (Show experimental data off) of the experiment tree."""
+        tree = self.experiment_tree
+        on_icon, off_icon = self._show_icons[1], self._show_icons[0]
+        dim = () if self.show_experiment else ("off",)
+        for defect, items in self._experiment_items.items():
+            on = sum(s.key not in self.experiment_off for s in items)
+            tree.item(f"defect:{defect}", text=f"{defect}  ({on}/{len(items)} on)",
+                      image=on_icon if on == len(items) else off_icon, tags=("group", *dim))
+            for s in items:
+                tree.item(s.key, image=off_icon if s.key in self.experiment_off else on_icon, tags=dim)
+        self._fit_experiment_tree()
+
+    def _fit_experiment_tree(self) -> None:
+        """As many rows as are shown (no inner scrollbar; the panel scrolls)."""
+        tree = self.experiment_tree
+        rows = sum(1 + (len(tree.get_children(g)) if tree.item(g, "open") else 0) for g in tree.get_children())
+        tree.configure(height=max(1, min(rows, 16)))
+        self._scroll.refresh()
+
+    def _experiment_opened(self) -> None:
+        self.experiment_open = {g.split(":", 1)[1] for g in self.experiment_tree.get_children()
+                                if g.startswith("defect:") and self.experiment_tree.item(g, "open")}
+        self._fit_experiment_tree()
+        self.app._save_state()
+
+    def _on_experiment_click(self, event) -> None:
+        tree = self.experiment_tree
+        row = tree.identify_row(event.y)
+        if not row or not self.show_experiment or not self._experiment_items:
+            return
+        element = tree.identify_element(event.x, event.y)
+        if row.startswith("defect:"):
+            if "indicator" in element:
+                return  # the tree itself opens or closes the group
+            if "image" in element:  # the defect's checkbox: all of its series on, or all off when they are
+                keys = {s.key for s in self._experiment_items[row.split(":", 1)[1]]}
+                if keys & self.experiment_off:
+                    self.experiment_off -= keys
+                else:
+                    self.experiment_off |= keys
+            else:
+                tree.item(row, open=not tree.item(row, "open"))
+                self._experiment_opened()
+                return
+        else:
+            self.experiment_off ^= {row}
+        self._refresh_experiment_controls()
+        self.render_current()
 
     def _on_experiment(self) -> None:
         self.show_experiment = bool(self.show_experiment_var.get())
-        self.experiment_off = {k for k, var in self.experiment_vars.items() if not var.get()} | {
-            k for k in self.experiment_off if k not in self.experiment_vars}
-        state = "normal" if self.show_experiment else "disabled"
-        for child in self.experiment_box.winfo_children():
-            child.configure(state=state)
+        self._refresh_experiment_controls()
         self.render_current()
 
     def apply_settings(self) -> None:
@@ -505,17 +673,47 @@ class ComparisonTab(ttk.Frame):
         self._rebuild_experiment_list()
         self.update_entry_tree()
 
+    def _entry_groups_changed(self) -> None:
+        self.entry_groups_closed = {g[len(_SCHEME_GROUP):] for g in self.entry_tree.get_children()
+                                    if not self.entry_tree.item(g, "open")}
+        self.app._save_state()
+
     def update_entry_tree(self) -> None:
-        """Rows in entry order, updated in place (no rebuild: the selection and a drag survive the polls)."""
+        """A group row per scheme (AO, UO, FD: Show for all of its entries, "n/N shown"), its entries in entry
+        order below; updated in place (no rebuild: the selection and a drag survive the polls)."""
         tree = self.entry_tree
-        keys = [e.package.key for e in self.entries]
-        for iid in tree.get_children():
-            if iid not in keys:
-                tree.delete(iid)
-        for index, entry in enumerate(self.entries):
+        keys = {e.package.key for e in self.entries}
+        members: dict[str, list[Entry]] = {}
+        for entry in self.entries:
+            members.setdefault(entry_scheme(entry.package), []).append(entry)
+        order = sorted(members, key=lambda name: (_SCHEME_ORDER.index(name) if name in _SCHEME_ORDER
+                                                  else len(_SCHEME_ORDER), name))
+        for group in tree.get_children():
+            for iid in tree.get_children(group):
+                if iid not in keys:
+                    tree.delete(iid)
+            if group[len(_SCHEME_GROUP):] not in members:
+                tree.delete(group)
+        for position, name in enumerate(order):
+            group = _SCHEME_GROUP + name
+            shown = sum(not e.hidden for e in members[name])
+            text = f"{name}  ({shown}/{len(members[name])} shown)"
+            image = self._show_icons[1 if shown == len(members[name]) else 0]
+            if not tree.exists(group):
+                tree.insert("", position, iid=group, open=name not in self.entry_groups_closed, tags=("group",))
+            elif tree.index(group) != position:
+                tree.move(group, "", position)
+            tree.item(group, text=text, image=image)
+        for entry in self.entries:
+            group = _SCHEME_GROUP + entry_scheme(entry.package)
+            index = members[entry_scheme(entry.package)].index(entry)
             tag = f"c{entry.color}"
             tree.tag_configure(tag, foreground=entry.color)
-            if entry.session.errors(self.settings):
+            tags = ("hidden",) if entry.hidden else (tag,)
+            image = self._show_icons[0 if entry.hidden else 1]
+            if entry.hidden:
+                status = "hidden"
+            elif entry.session.errors(self.settings):
                 status = "failed"
             elif entry.session.busy():
                 status = "computing…"
@@ -523,12 +721,13 @@ class ComparisonTab(ttk.Frame):
                 status = "ready"
             values = (entry.package.long_label, status)
             if tree.exists(entry.package.key):
-                if tuple(tree.item(entry.package.key, "values")) != values:
-                    tree.item(entry.package.key, values=values, tags=(tag,))
-                if tree.index(entry.package.key) != index:
-                    tree.move(entry.package.key, "", index)
+                if tuple(tree.item(entry.package.key, "values")) != values or \
+                        tuple(tree.item(entry.package.key, "tags")) != tags:
+                    tree.item(entry.package.key, values=values, tags=tags, image=image)
+                if tree.parent(entry.package.key) != group or tree.index(entry.package.key) != index:
+                    tree.move(entry.package.key, group, index)
             else:
-                tree.insert("", index, iid=entry.package.key, values=values, tags=(tag,))
+                tree.insert(group, index, iid=entry.package.key, text="", image=image, values=values, tags=tags)
 
     # -- data -------------------------------------------------------------------------------------------
 
@@ -536,7 +735,7 @@ class ComparisonTab(ttk.Frame):
         """[(entry, result)] of the entries whose result is ready; queues the others. Failures are skipped
         (listed in the report)."""
         ready = []
-        for entry in self.entries:
+        for entry in self.shown:
             try:
                 result = entry.session.get(kind, self.settings, *args, executor=self.app.executor)
             except RuntimeError:
@@ -546,7 +745,7 @@ class ComparisonTab(ttk.Frame):
         return ready
 
     def _pending(self) -> bool:
-        return any(entry.session.busy() for entry in self.entries)
+        return any(entry.session.busy() for entry in self.shown)
 
     # -- rendering --------------------------------------------------------------------------------------
 
@@ -555,7 +754,7 @@ class ComparisonTab(ttk.Frame):
         self._last_report = None
 
     def _view_key(self, view: int) -> tuple:
-        return (view, tuple(e.package.key for e in self.entries), tuple(sorted(self.channels)),
+        return (view, tuple(e.package.key for e in self.shown), tuple(sorted(self.channels)),
                 self.log, tuple(sorted(self.processes)), self.t1_state, self.ratio, self.map_entry,
                 self.settings.rate_key(), self.show_experiment, tuple(sorted(self.experiment_off)))
 
@@ -563,7 +762,9 @@ class ComparisonTab(ttk.Frame):
         host = self.hosts[view]
         figsize = None if canonical else host.target_figsize()
         if not self.entries:
-            return message_figure("No entries: add production packages from the Production tab", figsize=figsize or (8, 5))
+            return message_figure("No entries: add production packages from the Data tab", figsize=figsize or (8, 5))
+        if not self.shown:
+            return message_figure("Every entry is hidden: tick Show in the entry list", figsize=figsize or (8, 5))
         channels = [c for c in CHANNELS if c in self.channels]
         if view == 0:
             data = [(e.package.long_label, e.color, c) for e, c in self._fetch("couplings")]
@@ -572,7 +773,7 @@ class ComparisonTab(ttk.Frame):
             data = [(e.package.long_label, e.color, s) for e, s in self._fetch("spectral")]
             return pplots.build_spectral_figure(data, channels, self.settings.sigma, log=self.log, figsize=figsize)
         if view == 2:
-            entry = self.entries[min(self.map_entry, len(self.entries) - 1)]
+            entry = self._map_entry()
             try:
                 maps = entry.session.get("spectral_map", self.settings, executor=self.app.executor)
             except RuntimeError as exc:
@@ -593,22 +794,26 @@ class ComparisonTab(ttk.Frame):
 
     def _needs(self, view: int) -> list[tuple]:
         """(session, kind, args) of the results a view draws."""
-        if not self.entries:
+        if not self.shown:
             return []
         if view == 2:
-            entry = self.entries[min(self.map_entry, len(self.entries) - 1)]
-            return [(entry.session, "spectral_map", ())]
+            return [(self._map_entry().session, "spectral_map", ())]
         kind, args = {0: ("couplings", ()), 1: ("spectral", ()), 3: ("rates", ()), 4: ("t1", (self.t1_state,))}[view]
-        return [(e.session, kind, args) for e in self.entries]
+        return [(e.session, kind, args) for e in self.shown]
+
+    def _map_entry(self) -> Entry:
+        """The entry the 2D map draws: the chosen one, else (it is hidden) the first shown entry."""
+        entry = self.entries[min(self.map_entry, len(self.entries) - 1)]
+        return self.shown[0] if entry.hidden and self.shown else entry
 
     def _signature(self, needs) -> tuple:
         return tuple(session.status(kind, self.settings, *args) for session, kind, args in needs)
 
     def _report_signature(self) -> tuple:
-        needs = [(e.session, k, a) for e in self.entries
+        needs = [(e.session, k, a) for e in self.shown
                  for k, a in (("couplings", ()), ("rates", ()), ("t1", (self.t1_state,)))]
-        return (self._signature(needs), tuple(len(e.session.errors(self.settings)) for e in self.entries),
-                tuple(e.package.key for e in self.entries), self.settings.rate_key(), self.t1_state)
+        return (self._signature(needs), tuple(len(e.session.errors(self.settings)) for e in self.shown),
+                tuple(e.package.key for e in self.shown), self.settings.rate_key(), self.t1_state)
 
     def render_current(self) -> None:
         """Draw the current view when what it shows changed: new inputs, or one of its results became ready
@@ -667,7 +872,14 @@ class ComparisonTab(ttk.Frame):
             bits.append(f"{len(failed)} failed (see Details)")
         return "  |  ".join(bits)
 
-    def canonical_figure(self) -> Figure:
+    def canonical_figure(self, paper: bool = False) -> Figure:
+        """The current view rebuilt for a file: Matplotlib's defaults (the CLI's look), or with ``paper`` the
+        paper figures' style and width (spinlabs.figure_style)."""
+        if paper:
+            with paper_style():
+                figure = self._figure(self.nested.index("current"), canonical=True)
+                to_paper_layout(figure)
+                return figure
         with matplotlib.rc_context(matplotlib.rcParamsDefault):
             return self._figure(self.nested.index("current"), canonical=True)
 
@@ -685,11 +897,11 @@ class ComparisonTab(ttk.Frame):
         columns += [(f"{c}_{t:g}", f"Δ{c[1]} rate {t:g} K (1/s)", 115) for c in ("d1", "d2") for t in QUOTE_T]
         # only what is already computed: the report never queues work of other views
         peek = lambda kind, *args: {  # noqa: E731
-            e.package.key: v for e in self.entries if (v := e.session.peek(kind, self.settings, *args)) is not None
+            e.package.key: v for e in self.shown if (v := e.session.peek(kind, self.settings, *args)) is not None
         }
         couplings, rates, t1 = peek("couplings"), peek("rates"), peek("t1", self.t1_state)
         rows = []
-        for entry in self.entries:
+        for entry in self.shown:
             key = entry.package.key
             row = {"entry": entry.package.long_label}
             c, r = couplings.get(key), rates.get(key)
@@ -712,13 +924,15 @@ class ComparisonTab(ttk.Frame):
 
     def _details(self, couplings, rates) -> str:
         s = self.settings
-        lines = [f"{self.title}: {len(self.entries)} entries; view {VIEWS[self.nested.index('current')]}",
+        hidden = len(self.entries) - len(self.shown)
+        lines = [f"{self.title}: {len(self.entries)} entries" + (f" ({hidden} hidden)" if hidden else "")
+                 + f"; view {VIEWS[self.nested.index('current')]}",
                  f"settings: pairs {s.pairs}, mirror projection {'on' if s.mirror_projection else 'off'}, direct "
                  f"{s.direct}, σ {s.sigma:g} meV, T {s.t_min:g}-{s.t_max:g} K step {s.t_step:g}, "
                  f"B {s.b_field_mt:g} mT (axial)",
                  "rates: Δ1 = m_s S → S−1, Δ2 = S → S−2 (equal to their reverse transitions at these "
                  "temperatures, and without a field to their −S mirrors); T1 from direct + two-phonon (production)"]
-        for entry in self.entries:
+        for entry in self.shown:
             key = entry.package.key
             lines.append("")
             lines.append(f"{entry.package.long_label}: {entry.package.path}")
@@ -753,11 +967,13 @@ class ComparisonTab(ttk.Frame):
     def state(self) -> dict:
         return {
             "key": self.key, "title": self.title, "entries": [str(e.package.path) for e in self.entries],
-            "colors": [e.color for e in self.entries],
+            "colors": [e.color for e in self.entries], "hidden": [str(e.package.path) for e in self.entries if e.hidden],
             "settings": self.settings.to_dict(), "channels": sorted(self.channels),
             "log": self.log, "processes": sorted(self.processes), "t1_state": self.t1_state, "ratio": self.ratio,
             "map_entry": self.map_entry, "map_key": self.map_key, "show_experiment": self.show_experiment,
-            "experiment_off": sorted(self.experiment_off), "view": self.nested.index("current"),
+            "experiment_off": sorted(self.experiment_off), "experiment_open": sorted(self.experiment_open),
+            "entry_groups_closed": sorted(self.entry_groups_closed),
+            "view": self.nested.index("current"),
         }
 
     def apply_state(self, state: dict) -> None:
@@ -772,6 +988,8 @@ class ComparisonTab(ttk.Frame):
         self.show_experiment = bool(state.get("show_experiment", True))
         if "experiment_off" in state:
             self.experiment_off = {str(k) for k in state.get("experiment_off") or []}
+        self.experiment_open = {str(d) for d in state.get("experiment_open") or []}
+        self.entry_groups_closed = {str(g) for g in state.get("entry_groups_closed") or []}
         packages = []
         colors = list(state.get("colors") or [])
         for index, path in enumerate(state.get("entries") or []):
@@ -786,6 +1004,9 @@ class ComparisonTab(ttk.Frame):
                 color = color if isinstance(color, str) and color not in used else self._free_color()
                 self.entries.append(Entry(package, self.app.production_session(package), color))
                 known.add(package.key)
+        hidden = {str(p) for p in state.get("hidden") or []}
+        for entry in self.entries:
+            entry.hidden = str(entry.package.path) in hidden
         if self.map_key not in known and self.entries:
             self.map_key = self.entries[min(saved_index, len(self.entries) - 1)].package.key
         view = int(state.get("view") or 0)
@@ -802,6 +1023,7 @@ class ComparisonTab(ttk.Frame):
             if host.figure is not None:
                 plt.close(host.figure)
                 host.figure = None
+        self.controls.destroy()
         super().destroy()
 
 

@@ -171,14 +171,19 @@ def test_production_packages_list_files_and_decont_sets(tmp_path, monkeypatch):
                            pert_scale=0.05, pert_order=[1])
     for level in ("ms_1", "ms_0_127"):
         f = folder / f"{level}.npz"
-        f.write_bytes(b"y")
+        np.savez(f, spin_sublevel=level)
         registry.register_file(conn, f, "packaged_zfs_sublevel", defect="NV", cell_size=64,
                                calc_method="full_decont", pert_scale=0.2, spin_sublevel=level, pert_order=[1, 2])
     packages = {p.path: p for p in production_packages(conn)}
-    assert set(packages) == {single, folder}  # the first-order-only package is left out
+    high = folder / "ms_1.npz"  # the set's AO data: its m_s = S sublevel on its own
+    assert set(packages) == {single, folder, high}  # the first-order-only package is left out
     assert packages[single].date == "20261101" and packages[folder].method == "full_decont"
+    ao = packages[high]
+    assert (ao.method, ao.sublevel, ao.step, ao.date) == ("AO", "ms_1", 0.2, "20261119")
+    assert ao.label == "NV (64) AO 0.2 (FD ms_1)" and ao.setup_key == "NV|64|AO|0.2|FD"  # apart from AO packages
+    assert ao.setup_key != packages[single].setup_key
     every = {p.path: p for p in production_packages(conn, complete_only=False)}
-    assert set(every) == {single, folder, first_only} and not every[first_only].complete
+    assert set(every) == {single, folder, high, first_only} and not every[first_only].complete
 
 
 def test_packages_are_grouped_by_setup_latest_first(tmp_path, monkeypatch):
@@ -252,7 +257,17 @@ def test_figure_builders_draw_every_entry(session):
     c = session.get("couplings", SETTINGS)
     entries = [("A", "#1f77b4", c), ("B", "#d62728", c)]
     fig = pplots.build_coupling_figure(entries, ["d1", "d2"])  # as the spectral functions: a column per channel
-    assert len(fig.axes) == 4 and all(len(ax.lines) == 2 for ax in fig.axes)
+    assert len(fig.axes) == 4 and all(len(ax.collections) == 2 and not ax.lines for ax in fig.axes)
+    # one vertical line per mode with a coupling, from just below the smallest one (log scale) up to |V|
+    values = np.abs(np.asarray(c.first["d1"], float))
+    segments = fig.axes[0].collections[0].get_segments()
+    assert len(segments) == np.count_nonzero(values > 0)
+    assert all(seg[0, 0] == seg[1, 0] for seg in segments)  # vertical
+    assert np.allclose(sorted(seg[1, 1] for seg in segments), np.sort(values[values > 0]))
+    assert all(seg[0, 1] == fig.axes[0].get_ylim()[0] > 0 for seg in segments)
+    assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()] == ["A", "B"]  # entry order
+    linear = pplots.build_coupling_figure(entries, ["d1"], log=False)
+    assert linear.axes[0].get_ylim() == pytest.approx((0, 1.05 * values.max())) and all(seg[0, 1] == 0 for seg in linear.axes[0].collections[0].get_segments())
     top, bottom = fig.axes[0], fig.axes[2]  # first order above, the diagonal second order below
     assert "first order" in top.get_title() and "second order" in bottom.get_title()
     spectra = session.get("spectral", SETTINGS)
@@ -335,6 +350,25 @@ def test_experimental_data_for_the_rates_and_t1_views(tmp_path, monkeypatch):
     assert sum(1 for line in fig.axes[0].lines if line.get_label().startswith("exp.:")) == 2
 
 
+def test_a_chosen_experimental_data_folder_replaces_the_search(tmp_path, monkeypatch):
+    from spinlabs.gui.production import experiment_folder, experimental_series
+
+    found = tmp_path / "repo" / "experimental_data" / "NV"
+    found.mkdir(parents=True)
+    (found / "Near_2000.csv").write_text("K,Hz\nS1,\nX,Y\n100,2.0\n")
+    chosen = tmp_path / "elsewhere" / "NV"
+    chosen.mkdir(parents=True)
+    (chosen / "Chosen_2001.csv").write_text("K,Hz\nS1,\nX,Y\n100,4.0\n200,8.0\n")
+    package = tmp_path / "repo" / "data" / "NV_64" / "pack.npz"
+    monkeypatch.chdir(tmp_path)
+    assert [s.source for s in experimental_series("NV", near=package)] == ["Near_2000"]
+    assert [s.source for s in experimental_series("NV", near=package, root=tmp_path / "elsewhere")] == ["Chosen_2001"]
+    assert experiment_folder("ClV", near=package, root=tmp_path / "elsewhere") is None  # nothing else searched
+    path = save_state(GuiState(experiment_dir=str(tmp_path / "elsewhere")), tmp_path / "gui.json")
+    assert load_state(path).experiment_dir == str(tmp_path / "elsewhere")
+    assert load_state(save_state(GuiState(), tmp_path / "default.json")).experiment_dir is None
+
+
 def test_a_dead_worker_process_is_restarted(session):
     import os
     from concurrent.futures import BrokenExecutor
@@ -402,6 +436,7 @@ def test_a_decont_set_with_a_first_order_only_file_is_incomplete(tmp_path, monke
         f.write_bytes(level.encode())
         registry.register_file(conn, f, "packaged_zfs_sublevel", defect="NV", cell_size=64,
                                calc_method="full_decont", pert_scale=0.2, spin_sublevel=level, pert_order=orders)
-    assert production_packages(conn) == []
-    (package,) = production_packages(conn, complete_only=False)
-    assert package.path == folder and not package.complete
+    # the set is incomplete; its AO data (the m_s = S file, both orders) is not
+    assert [(p.path, p.sublevel) for p in production_packages(conn)] == [(folder / "ms_1.npz", "ms_1")]
+    every = {p.path: p for p in production_packages(conn, complete_only=False)}
+    assert set(every) == {folder, folder / "ms_1.npz"} and not every[folder].complete
