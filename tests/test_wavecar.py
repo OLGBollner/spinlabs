@@ -4,26 +4,31 @@ import numpy as np
 import pytest
 
 from spinlabs.vasp.wavecar import (
+    HSQDTM,
     align_down_pair,
     align_unpaired,
+    check_full_sphere,
     consecutive_groups,
     main,
     pair_overlap,
     read_bands,
     read_eigenvalues,
     read_header,
+    sphere_count,
 )
 
-NPLW, NB = 50, 4
+NB, ENCUT, LATTICE = 4, 400.0, 1.5 * np.eye(3)
+NPLW = sphere_count(LATTICE, ENCUT, np.zeros(3))  # a vasp_std WAVECAR stores the full sphere at Gamma
 
 
-def _wavecar(path, up, down, eig_up=None, eig_dn=None):
-    """A spin-polarised, one k-point, complex64 WAVECAR holding ``up`` and ``down`` (NB x NPLW each)."""
+def _wavecar(path, up, down, eig_up=None, eig_dn=None, nplw=NPLW):
+    """A spin-polarised, one k-point (Gamma), complex64 WAVECAR holding ``up`` and ``down`` (NB x NPLW
+    each); ``nplw`` is the plane-wave count its k headers claim."""
     eigs = [np.arange(NB, dtype=float) if e is None else np.asarray(e, float) for e in (eig_up, eig_dn)]
     recl = NPLW * 8 + 8  # longer than the k header (4 + 3 NB doubles) and a band record
-    records = [np.array([recl, 2, 45200], dtype=np.float64), np.array([1, NB, 400.0, *np.eye(3).ravel(), 0.0])]
+    records = [np.array([recl, 2, 45200], dtype=np.float64), np.array([1, NB, ENCUT, *LATTICE.ravel(), 0.0])]
     for coeffs, eig in zip((up, down), eigs):
-        records.append(np.array([NPLW, 0, 0, 0, *[x for b in range(NB) for x in (eig[b], 0.0, 1.0)]]))
+        records.append(np.array([nplw, 0, 0, 0, *[x for b in range(NB) for x in (eig[b], 0.0, 1.0)]]))
         records.extend(np.asarray(c, dtype=np.complex64) for c in coeffs)
     with open(path, "wb") as f:
         for rec in records:
@@ -62,8 +67,17 @@ def test_a_rotated_down_pair_is_aligned_back_to_the_up_pair(tmp_path):
 
 
 # 4 bands: 1, 2 paired; 3, 4 the degenerate unpaired pair (occupied up, empty down)
-INCAR = "FERWE = 4*1.0\nFERDO = 2*1.0 2*0.0\n"
+OCC_UP, OCC_DN = [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.0, 0.0]
 EIG = [0.0, 1.0, 5.0, 5.0]
+
+
+def _eigenval(path, occ_up=OCC_UP, occ_dn=OCC_DN, eig_up=EIG, eig_dn=EIG):
+    """An ISPIN = 2, one k-point EIGENVAL with these occupations."""
+    lines = ["    1    1    1    2", "  0.1E+02  0.1E-09  0.1E-09  0.1E-09  0.5E-15", "  1.0E-004", "  CAR ",
+             " unknown system", f"  {int(sum(occ_up) + sum(occ_dn))}  1  {NB}", "",
+             "  0.0  0.0  0.0  0.1000000E+01"]
+    lines += [f"  {b + 1}  {eig_up[b]:.6f}  {eig_dn[b]:.6f}  {occ_up[b]:.6f}  {occ_dn[b]:.6f}" for b in range(NB)]
+    path.write_text("\n".join(lines) + "\n")
 
 
 def _rotated_run(tmp_path, eig_dn=EIG, theta=74.0, mix_outside=False):
@@ -74,7 +88,7 @@ def _rotated_run(tmp_path, eig_dn=EIG, theta=74.0, mix_outside=False):
     down[2:4] = np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]]) @ up[2:4]
     if mix_outside:  # down band 4 is a different orbital: the channels share no level
         down[3] = _orthonormal(np.random.default_rng(9), NB)[0]
-    (tmp_path / "INCAR").write_text(INCAR)
+    _eigenval(tmp_path / "EIGENVAL", eig_dn=eig_dn)
     _wavecar(tmp_path / "WAVECAR", up, down, EIG, eig_dn)
     return tmp_path
 
@@ -114,3 +128,110 @@ def test_cli_reports_the_rotation(tmp_path, capsys):
     run = _rotated_run(tmp_path)
     assert main(["align", str(run)]) == 0
     assert "aligned down bands [3, 4] to up: rotation 74.0 -> 0.00 deg" in capsys.readouterr().out
+
+
+def test_sphere_count_of_a_cubic_cell():
+    # 1 A cubic cell: |G| = 2 pi |n|; this ENCUT keeps |n|^2 <= 2, i.e. 1 + 6 + 12 plane waves
+    encut = HSQDTM * (2 * np.pi) ** 2 * 2.5
+    assert sphere_count(np.eye(3), encut, np.zeros(3)) == 19
+    assert sphere_count(np.eye(3), encut, np.array([0.5, 0.0, 0.0])) == sphere_count(
+        np.eye(3), encut, np.array([-0.5, 0.0, 0.0])
+    )
+
+
+def _half_sphere():
+    """vasp_gam's storage: G = 0, then one G of each +-G pair inside the ENCUT sphere of LATTICE."""
+    recip = 2 * np.pi * np.linalg.inv(LATTICE).T
+    n = 4
+    grid = np.array([(i, j, k) for i in range(-n, n + 1) for j in range(-n, n + 1) for k in range(-n, n + 1)])
+    inside = grid[HSQDTM * np.sum((grid @ recip) ** 2, axis=1) < ENCUT]
+    assert len(inside) == NPLW  # the grid covers the sphere sphere_count counts
+    positive = [g for g in inside if (g[2] > 0) or (g[2] == 0 and g[1] > 0) or (g[2] == 0 and g[1] == 0 and g[0] > 0)]
+    return len(positive) + 1  # and G = 0
+
+
+def _real_orbitals(rng, n_orbitals):
+    """Orthonormal real orbitals in vasp_gam storage: rows (G = 0, half-sphere G); orthonormalised in the
+    real coordinates (c_0, sqrt2 Re c_G, sqrt2 Im c_G), in which the full-sphere overlap is the dot product."""
+    n_half = _half_sphere()
+    q, _ = np.linalg.qr(rng.normal(size=(2 * n_half - 1, n_orbitals)))
+    q = q.T
+    coeffs = np.zeros((n_orbitals, n_half), dtype=complex)
+    coeffs[:, 0] = q[:, 0]
+    coeffs[:, 1:] = (q[:, 1:n_half] + 1j * q[:, n_half:]) / np.sqrt(2)
+    return coeffs
+
+
+def _gam_run(tmp_path, theta=74.0):
+    """A vasp_gam run: the down pair (bands 3, 4) is the up pair rotated by ``theta`` (real), one of them
+    with its sign flipped."""
+    up = _real_orbitals(np.random.default_rng(11), NB)
+    t = np.radians(theta)
+    down = up.copy()
+    down[2:4] = np.array([[np.cos(t), np.sin(t)], [np.sin(t), -np.cos(t)]]) @ up[2:4]
+    _eigenval(tmp_path / "EIGENVAL")
+    padded = [np.pad(c, ((0, 0), (0, NPLW - c.shape[1]))) for c in (up, down)]  # the records' fixed length
+    _wavecar(tmp_path / "WAVECAR", *padded, EIG, EIG, nplw=_half_sphere())
+    return tmp_path, up
+
+
+def test_a_gamma_only_wavecar_is_recognised():
+    assert _half_sphere() == (NPLW + 1) // 2
+
+
+def test_vasp_gam_overlaps_are_the_full_sphere_ones(tmp_path):
+    """Stored half-sphere coefficients give <a|b> = a_0^* b_0 + 2 Re sum a_G^* b_G: real, and the overlap of
+    the full real orbitals; the vasp_std treatment of the same file (no factor 2, complex) is not."""
+    from spinlabs.vasp.wavecar import GAM, STD, wavecar_storage
+
+    run, _ = _gam_run(tmp_path, theta=30.0)
+    assert wavecar_storage(run / "WAVECAR") == GAM
+    m = pair_overlap(run / "WAVECAR", (3, 4))
+    t = np.radians(30.0)
+    assert m.dtype.kind == "f"
+    assert np.allclose(m, [[np.cos(t), np.sin(t)], [np.sin(t), -np.cos(t)]], atol=1e-5)
+    wrong = pair_overlap(run / "WAVECAR", (3, 4), storage=STD)  # what the old code computed
+    assert not np.allclose(np.abs(wrong), np.abs(m), atol=1e-2)
+
+
+def test_a_vasp_gam_down_pair_is_aligned_by_a_real_rotation(tmp_path, capsys):
+    """The NV_64 HSE case: vasp_gam, the down e pair swapped. A real orthogonal rotation aligns it, so the
+    orbitals stay real: the rotated down pair is the up pair again."""
+    from spinlabs.vasp.wavecar import GAM
+
+    run, up = _gam_run(tmp_path, theta=88.6)
+    (result,) = align_unpaired(run)
+    assert result.storage == GAM and np.isrealobj(result.rotation)
+    assert np.allclose(result.rotation.T @ result.rotation, np.eye(2))
+    assert result.angle() == pytest.approx(88.6, abs=1e-3) and result.angle("after") == pytest.approx(0.0, abs=1e-3)
+    new = read_bands(run / "WAVECAR", 1, (3, 4))[:, : _half_sphere()]
+    assert np.allclose(new, up[2:4], atol=1e-5)  # real orbitals again: the up pair, stored as vasp_gam stores it
+    assert main(["align", str(run)]) == 0
+
+
+def test_a_wavecar_with_another_plane_wave_count_is_refused(tmp_path):
+    run = _rotated_run(tmp_path)
+    up = read_bands(run / "WAVECAR", 0, range(1, NB + 1))
+    _wavecar(run / "WAVECAR", up, up, nplw=NPLW - 10)
+    with pytest.raises(ValueError, match="neither a vasp_std nor a vasp_gam WAVECAR"):
+        check_full_sphere(run / "WAVECAR")
+
+
+def test_the_bands_come_from_the_runs_eigenval(tmp_path):
+    run = _rotated_run(tmp_path)
+    (run / "INCAR").write_text("FERWE = 4*1.0\nFERDO = 4*0.0\n")  # not read
+    assert [r.bands for r in align_unpaired(run)] == [(3, 4)]
+
+
+def test_an_eigenval_with_swapped_spin_channels_is_refused(tmp_path):
+    run = _rotated_run(tmp_path)
+    _eigenval(run / "EIGENVAL", occ_up=OCC_DN, occ_dn=OCC_UP)
+    with pytest.raises(ValueError, match="up channel must be the majority"):
+        align_unpaired(run)
+
+
+def test_a_missing_eigenval_fails_the_cli(tmp_path, capsys):
+    run = _rotated_run(tmp_path)
+    (run / "EIGENVAL").unlink()
+    assert main(["align", str(run)]) == 1
+    assert "WAVECAR alignment failed" in capsys.readouterr().out

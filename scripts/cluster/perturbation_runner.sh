@@ -6,6 +6,7 @@
 #     sh "$SPINLABS_CODE/scripts/cluster/perturbation_runner.sh" first_order|second_order|convergence
 # with the tree's config in the environment: DEFECT, binary, PHONON_PATH, PERT (first and second
 # order), PAIR_MODE (second order), MODES and PERTS (convergence: modes, step sizes run at -p and +p),
+# KEEP_WAVECAR (1: a finished run keeps its WAVECAR, e.g. HSE with vasp_gam; 0 or unset: removed),
 # DISPLACEMENT (normalized | mass_weighted | unweighted; older job scripts give MASS_WEIGHTED
 # 1/0 instead) and SPINLABS_CODE, the snapshot of the spinlabs repo taken when the job was
 # submitted. This file, the structure scripts and the spinlabs package all come from that
@@ -18,13 +19,14 @@
 # (.wavecar_aligned: each channel picks its own basis or order of the pair, and a spin flip must put
 # the electron in the orbital it left), 3. one subfolder per spin sublevel
 # (input/sublevels/<name>: ms=S and every ms=S-1 spin flip), 4. in each, the ZFS from ../WAVECAR
-# (a symlink) with ALGO=None. The run directory is done once every sublevel has its ZFS block;
-# its WAVECAR is kept.
+# (a symlink) with ALGO=None, its INCAR written just before from the run's SCF INCAR
+# (python -m spinlabs.vasp.sublevels: a setting changed in input/INCAR reaches every sublevel). The
+# run directory is done once every sublevel has its ZFS block; its WAVECAR is kept.
 #
 # ground_state: a defect's unperturbed ground state, submitted on its own with run_ground_state.sh in
 # its folder (spinlabs init zfs). ZFS_full (the full spin decontamination): the SCF from its
-# INCAR/POSCAR/CHGCAR, then the ALGO=None ZFS in every ms_*/ subfolder (its INCAR already there) from
-# ../WAVECAR. ZFS_AO / ZFS_UO (no ms_*/): one self-consistent ZFS run of the INCAR.
+# INCAR/POSCAR/CHGCAR, then the ALGO=None ZFS in every ms_*/ subfolder from ../WAVECAR, its INCAR
+# rewritten from ZFS_full/INCAR before it runs (edit the SCF INCAR; the sublevels follow). ZFS_AO / ZFS_UO (no ms_*/): one self-consistent ZFS run of the INCAR.
 
 ORDER=${1:-}
 case $ORDER in
@@ -59,7 +61,7 @@ if [ "$ORDER" = "ground_state" ]; then
   done
   # No ms_* sublevels (ZFS_AO, ZFS_UO): one plain self-consistent ZFS run of this folder's INCAR.
   if [ -n "$SUBLEVELS" ]; then DECONT=1; else DECONT=0; fi
-  SUBLEVEL_INCARS=""  # each ms_*/INCAR is already in place
+  # each ms_*/INCAR marks a sublevel; the runner rewrites it from the SCF INCAR before running it
 else
   [ -d "$INPUT_DIR" ] || fail "input dir '$INPUT_DIR' missing (run this from the tree basis folder: AO, UO, ...)"
   case ${DEFECT:-} in ''|*'<defect>'*) fail "DEFECT unset or still placeholder: '${DEFECT:-}'" ;; esac
@@ -84,9 +86,10 @@ else
   else
     case ${PERT:-} in ''|*'<pert_scale>'*) fail "PERT unset or still placeholder: '${PERT:-}'" ;; esac
   fi
-  # Full spin decontamination: input/sublevels/<name>/INCAR, one per spin sublevel.
+  # Full spin decontamination: input/sublevels/<name>/, one per spin sublevel; each run writes the
+  # sublevel's INCAR from its own SCF INCAR (python -m spinlabs.vasp.sublevels), so input/INCAR is the
+  # one to edit.
   DECONT=0
-  SUBLEVEL_INCARS="$HEAD_DIR/$INPUT_DIR/sublevels"
   if [ -d "$INPUT_DIR/sublevels" ]; then
     DECONT=1
     for d in "$INPUT_DIR"/sublevels/*/; do
@@ -98,6 +101,9 @@ else
   if [ "$ORDER" = "second_order" ]; then
     case ${PAIR_MODE:-} in diag|all) ;; *) fail "PAIR_MODE must be diag or all, got: '${PAIR_MODE:-}'" ;; esac
   fi
+  # Job scripts from before KEEP_WAVECAR do not set it: the WAVECAR is removed, as it always was.
+  KEEP_WAVECAR=${KEEP_WAVECAR:-0}
+  case $KEEP_WAVECAR in 0|1) ;; *) fail "KEEP_WAVECAR must be 1 (keep each finished run's WAVECAR) or 0, got: '$KEEP_WAVECAR'" ;; esac
   # The displacement convention; job scripts from before DISPLACEMENT give MASS_WEIGHTED (1 or unset:
   # mass_weighted, 0: unweighted) and must keep displacing as their runs so far did.
   if [ -z "${DISPLACEMENT+set}" ]; then
@@ -149,6 +155,13 @@ case $DISPLACEMENT in
 esac
 fi
 echo "spinlabs code: $(basename "$SPINLABS_CODE") ($SPINLABS_CODE)"
+if [ "$ORDER" != "ground_state" ] && [ "$DECONT" = 0 ]; then
+  if [ "${KEEP_WAVECAR:-0}" = 1 ]; then
+    echo "finished runs keep their WAVECAR (KEEP_WAVECAR=1); CHGCAR and CHG are removed"
+  else
+    echo "finished runs: WAVECAR, CHGCAR and CHG removed (KEEP_WAVECAR=1 keeps the WAVECAR)"
+  fi
+fi
 if [ "$DECONT" = 1 ] && [ "$ORDER" != "ground_state" ]; then
   echo "full spin decontamination: SCF -> WAVECAR, then ALGO=None ZFS of sublevels $SUBLEVELS (ground state: <defect>/ZFS_full, its own job)"
 fi
@@ -404,9 +417,17 @@ decont_sublevels() {
     mkdir -p "$s"
     rm -f "$s/OUTCAR" "$s/OSZICAR" "$s/WAVECAR"
     cp POSCAR KPOINTS POTCAR "$s"/
-    if [ -n "$SUBLEVEL_INCARS" ]; then
-      cp "$SUBLEVEL_INCARS/$s/INCAR" "$s"/
+    # The sublevel's INCAR from this run's SCF INCAR, written now: a setting changed in the SCF INCAR
+    # (e.g. the HSE06 tags) reaches every sublevel; only the sublevel's own settings are set over it.
+    if ! INCAR_MSG=$(python -m spinlabs.vasp.sublevels INCAR "$s" 2>&1 > "$s/INCAR.new"); then
+      rm -f "$s/INCAR.new"
+      echo "$ID: $1: no INCAR for sublevel $s ($INCAR_MSG) -- not run"
+      printf '%s\n' "sublevel $s: $INCAR_MSG" >> CHECK
+      VASP_FAILED=$((VASP_FAILED + 1))  # a failure of this run, as a VASP one: the job reports it
+      left=$((left + 1))
+      continue
     fi
+    mv "$s/INCAR.new" "$s/INCAR"
     ln -s ../WAVECAR "$s/WAVECAR"
     cd "$s"
     echo "$ID: $1: ZFS of sublevel $s (ALGO=None from ../WAVECAR)"
@@ -590,8 +611,13 @@ run_one() {
   # is retried, from its own CHGCAR if complete. (A job that ends meanwhile returns above.)
   if [ -f OUTCAR ] && grep -qzP "$ZFS_REGEX_PATTERN" OUTCAR; then
     : > .done
-    echo "$ID: removing excess VASP results (WAVECAR, CHGCAR, CHG)"
-    rm -f WAVECAR CHGCAR CHG
+    if [ "${KEEP_WAVECAR:-0}" = 1 ]; then
+      echo "$ID: removing excess VASP results (CHGCAR, CHG; WAVECAR kept: KEEP_WAVECAR=1)"
+      rm -f CHGCAR CHG
+    else
+      echo "$ID: removing excess VASP results (WAVECAR, CHGCAR, CHG)"
+      rm -f WAVECAR CHGCAR CHG
+    fi
     # Completion, VASP's symmetry handling and the ZFS change's shape; a suspicious run
     # keeps its result but gets a CHECK file for later filtering.
     python "$SCRIPTS/check_run.py" "$HEAD_DIR/$TARGET_DIR" --phonons "$PHONON_PATH" --write-check \
