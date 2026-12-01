@@ -85,7 +85,7 @@ SYSTEMS = {
         "AO": _pkg("V_Si_576", 0.05, "AO", "20261124", "central"),
         "UO": _pkg("V_Si_576", 0.05, "UO", "20261124", "central")}),
     # O_C V_Si in 4H-SiC, hh configuration (S = 1); central differences along mirror-aligned modes
-    # (phonon_data_aligned.npz), like V_Si_576. Charge state assumed neutral (not recorded in the data)
+    # (phonon_data_aligned.npz), like V_Si_576. Neutral: 510 electrons = 63 C x 4 + O x 6 + 63 Si x 4, S = 1
     "OV_128": dict(defect="OV", cell=128, step=0.05, label=r"OV$^0$ (128)", packages={
         "AO": _pkg("OV_128", 0.05, "AO", "20261126", "central"),
         "UO": _pkg("OV_128", 0.05, "UO", "20261126", "central")}),
