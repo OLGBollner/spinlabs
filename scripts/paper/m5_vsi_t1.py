@@ -5,7 +5,8 @@ V2 into it), T1 fitted to the doublet's summed population; the {+-3/2} doublet g
 difference between the two doublets relaxes, the Kramers-partner rates are zero), so it is not drawn.
 
 Experiment, only datasets in experimental_data/V_Si, never interpolated: Simin et al. (2017), 1/T1 (Hz) against
-temperature, drawn as T1 = 1/rate. The dashed line marks the onset of the phonon-limited regime from their fit
+temperature, drawn as T1 = 1/rate; Donà et al. (2026), T1 (ms) of the central and the left line, 80-300 K, each its
+own series. The dashed line marks the onset of the phonon-limited regime from their fit
 (phonon_limited.py): 42.5 K, an upper limit since their temperature-independent term is given only as A0 <= 0.1 1/s.
 The T1 without the mirror projection (central data: the mirror-forbidden SCF noise kept) is in the record only
 ("no mirror projection"), not drawn.
@@ -25,16 +26,19 @@ from spinlabs.experimental import read_experimental_csv
 SYSTEM = "V_Si_576"
 STATE = "ms_pm1_2"
 STATE_LABEL = r"$m_s=\pm1/2$"
-EXPERIMENT = (("Simin_2017", "Simin 2017"),)  # (source, legend text)
+EXPERIMENT = (("Simin_2017", "Simin 2017"), ("Dona_2026", "Donà 2026"))  # (source, legend text)
 
 
 def experiment():
-    """[(source, series label, legend text, T (K), T1 (s))], as measured."""
+    """[(source, series label, legend text, T (K), T1 (s))], as measured. A source with several series gets one
+    legend entry per series, its label without the T1_ prefix in brackets (Donà: central, left)."""
     out = []
     for source, text in EXPERIMENT:
-        for s in read_experimental_csv(C.EXPERIMENT_DIR / "V_Si" / f"{source}.csv"):
-            e = s.to_units(x_unit="K", y_unit="s")  # 1/T1 (Hz) -> T1 (s)
-            out.append((source, s.label, text, e.x, e.y))
+        series = read_experimental_csv(C.EXPERIMENT_DIR / "V_Si" / f"{source}.csv")
+        for s in series:
+            e = s.to_units(x_unit="K", y_unit="s")  # 1/T1 (Hz) or T1 (ms) -> T1 (s)
+            name = text if len(series) == 1 else f"{text} ({s.label.removeprefix('T1_')})"
+            out.append((source, s.label, name, e.x, e.y))
     return out
 
 
@@ -92,7 +96,8 @@ def main():
         "T1 extraction": "rate matrix, population fit a exp(-t/T1) + c (eigenvalue only as fallback)",
         "Debye C (1/meV^2)": debye,
         "experiment": {"found": [f"{source} ({label})" for source, label, *_ in exp],
-                       "used as": "1/T1 in Hz, drawn as T1 = 1/rate"},
+                       "used as": "Simin 2017: 1/T1 in Hz, drawn as T1 = 1/rate; Donà 2026: T1 in ms, central and "
+                                  "left line as separate series"},
     }
     nums = {f"T1 {sch} {STATE} (s)": at(T, res[sch], C.QUOTE_T) for sch in C.SCHEMES}
     nums.update({f"T1 {sch} {STATE}, no mirror projection (s)": at(T, band[sch], C.QUOTE_T) for sch in C.SCHEMES})

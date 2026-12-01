@@ -139,6 +139,8 @@ EXPERIMENT_STYLES = {
     ("Cambria_2023_NVA", "omega"): ("#2f9e44", "P"),
     ("Cambria_2023_NVB", "omega"): ("#2f9e44", "X"),
     ("Simin_2017", "V_Si_Rate"): ("#a8201a", "o"),
+    ("Dona_2026", "T1_central"): ("#0c8599", "D"),
+    ("Dona_2026", "T1_left"): ("#0c8599", "s"),
 }
 EXP_EDGE = "#52514e"
 CHANNEL_MARKERS = {"V00": "o", "Vpm": "s", "V0pm": "^"}
