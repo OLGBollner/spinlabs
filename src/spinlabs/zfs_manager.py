@@ -40,6 +40,9 @@ MIRROR_MIN_OVERLAP = 0.8
 # |overlap|, whatever its parity (see _mirror_project_central). For a mode rotated inside its degenerate
 # pair the projection also cuts real coupling, by about 1 - |overlap|; the threshold keeps that below 1 %.
 MIRROR_MIN_OVERLAP_CENTRAL = 0.99
+# Computed off-diagonal pairs (i, j) are projected onto their s_i s_j parity part when both modes are aligned with
+# one mirror at least this well (see _mirror_project_pair); the same bound as for central diagonals.
+MIRROR_MIN_OVERLAP_PAIR = MIRROR_MIN_OVERLAP_CENTRAL
 
 
 class ZFSManager:
@@ -162,8 +165,11 @@ class ZFSManager:
         self.mirror_projected_central: list[int] = []  # aligned modes whose central d2D was projected
         self.mirror_inherited: list[tuple[int, int]] = []  # (even partner, odd twin) taking the twin's couplings
         self.mirror_uncorrected: list[int] = []  # forward E diagonals neither projected nor inherited
+        self.mirror_projected_pairs: list[tuple[int, int]] = []  # computed pairs (i < j) projected on s_i s_j
         # {mode: (mirror matrix in the cell frame, overlap)}, computed on first use; None until then.
         self._mirror_parity: Optional[dict[int, tuple[np.ndarray, float]]] = None
+        # ([the three mirrors in the cell frame], s[mode, k] = <e|sigma_k e> / <e|e>), computed on first use
+        self._mirror_overlap: Optional[tuple[list[np.ndarray], np.ndarray]] = None
         if self.displacement != "mass_weighted":
             if spectrum is None:
                 raise ValueError(
@@ -552,6 +558,8 @@ class ZFSManager:
         no_first_order = []
         self.mirror_projected, self.mirror_inherited, self.mirror_uncorrected = [], [], []
         self.mirror_projected_central = []
+        self.mirror_projected_pairs = []
+        n_offdiag_computed = 0
         forward_diagonal: set[int] = set()  # modes whose (i, i) came from a forward (pair) run
         diagonal_done: set[int] = set()  # modes whose own (i, i) coupling was computed
         computed_pairs: set[tuple[int, int]] = set()  # (i, j), i <= j, whose coupling came from a run
@@ -623,6 +631,10 @@ class ZFSManager:
                     d2D_dqidqj = self._mirror_project(i, d2D_dqidqj)
             elif i == j and self.mirror_projection:
                 d2D_dqidqj = self._mirror_project_central(i, d2D_dqidqj)
+            elif i != j:
+                n_offdiag_computed += 1
+                if self.mirror_projection:
+                    d2D_dqidqj = self._mirror_project_pair(i, j, d2D_dqidqj)
 
             zfs_2nd_derivs[i, j] = d2D_dqidqj
             zfs_2nd_derivs[j, i] = d2D_dqidqj
@@ -676,6 +688,14 @@ class ZFSManager:
 
         if self.mirror_projection:
             self._mirror_inherit(forward_diagonal, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd)
+            if n_offdiag_computed:
+                left = n_offdiag_computed - len(self.mirror_projected_pairs)
+                LOGGER.info(
+                    f"mirror projection: {len(self.mirror_projected_pairs)} of {n_offdiag_computed} computed "
+                    "off-diagonal pairs projected on their s_i s_j parity part"
+                    + (f"; {left} left as they are (a mode not aligned with a mirror shared by both, "
+                       f"|overlap| < {MIRROR_MIN_OVERLAP_PAIR})" if left else "")
+                )
             central_e = [
                 i for i in diagonal_done - forward_diagonal
                 if self.spectrum is not None and str(self.spectrum.symmetries[i]) in ("Ex", "Ey")
@@ -816,6 +836,48 @@ class ZFSManager:
         M = rot.T @ parity[0] @ rot
         self.mirror_projected_central.append(i)
         return 0.5 * (d2D + M @ d2D @ M.T)
+
+    def _mirror_overlap_table(self) -> Optional[tuple[list[np.ndarray], np.ndarray]]:
+        """([the three C3v mirrors in the cell frame], s) with s[mode, k] = <e|sigma_k e> / <e|e>, computed once.
+
+        None where the projection cannot apply (no C3v structure: _mirror_parities is empty and has warned).
+        """
+        if self._mirror_overlap is None:
+            if not self._mirror_parities():
+                return None
+            from spinlabs.symmetry import defect_frame_operations, mirror_overlaps
+
+            ops = defect_frame_operations(self.spectrum)
+            mirrors = [np.asarray(R, dtype=float) for R in ops if np.linalg.det(R) < 0]
+            s, _ = mirror_overlaps(self.spectrum)
+            self._mirror_overlap = (mirrors, np.asarray(s, dtype=float))
+        return self._mirror_overlap
+
+    def _mirror_project_pair(self, i: int, j: int, d2D: np.ndarray) -> np.ndarray:
+        """A computed off-diagonal second derivative d2D/dq_i dq_j on its symmetry-allowed parity part.
+
+        A mirror M that maps mode i onto s_i Q_i and mode j onto s_j Q_j (s = +-1) maps the cross derivative
+        onto s_i s_j times itself: M D_ij M^T = s_i s_j D_ij. (d2D + s_i s_j M d2D M^T) / 2 keeps that part and
+        drops the rest, the SCF noise in the forbidden part and, for forward pair runs (D(Q_i + Q_j) less the
+        single-mode changes), the odd-in-Q terms q_i D_iij (parity s_j) and q_j D_ijj (parity s_i) wherever
+        their parity differs from s_i s_j: both for an odd x odd pair, the odd mode's partner term for an odd x
+        even pair, none for even x even. The mirror is the one of the three both modes are best aligned with;
+        the pair is left as it is unless both |overlap| >= MIRROR_MIN_OVERLAP_PAIR (a mode rotated inside its
+        degenerate pair has no parity, and projecting it would also cut real coupling).
+        """
+        table = self._mirror_overlap_table()
+        if table is None:
+            return d2D
+        mirrors, s = table
+        both = np.minimum(np.abs(s[i]), np.abs(s[j]))
+        k = int(np.argmax(both))
+        if both[k] < MIRROR_MIN_OVERLAP_PAIR:
+            return d2D
+        parity = float(np.sign(s[i, k]) * np.sign(s[j, k]))
+        rot = self.eigen_rotation if self.eigen_rotation is not None else np.eye(3)
+        M = rot.T @ mirrors[k] @ rot  # the stored tensors are in the D0 principal frame (R.T D R)
+        self.mirror_projected_pairs.append((min(i, j), max(i, j)))
+        return 0.5 * (d2D + parity * (M @ d2D @ M.T))
 
     def _mirror_inherit(
         self, forward_diagonal: set[int], V_0_0_2nd: np.ndarray, V_p_m_2nd: np.ndarray, V_0_pm_2nd: np.ndarray

@@ -969,6 +969,7 @@ def _execute_pipeline(
     mirror_projected_central: list[int] = []
     mirror_inherited: list[tuple[int, int]] = []
     mirror_uncorrected: list[int] = []
+    mirror_projected_pairs: list[tuple[int, int]] = []
     offdiag_filled = offdiag_filled_a_x_e = 0
     if coupling_data is not None:
         coupling_data.save(coupling_path)
@@ -1008,6 +1009,7 @@ def _execute_pipeline(
         mirror_projected_central = manager.mirror_projected_central
         mirror_inherited = manager.mirror_inherited
         mirror_uncorrected = manager.mirror_uncorrected
+        mirror_projected_pairs = manager.mirror_projected_pairs
 
     # ── 6. Transition Rates Calculation ──────────────────────────────────────
     # Initial states against the spin of the couplings, for every spin (S = 1 included), before any rates
@@ -1167,6 +1169,8 @@ def _execute_pipeline(
             "projected_central": [i + 1 for i in mirror_projected_central],
             "inherited": [f"{i + 1}<-{t + 1}" for i, t in mirror_inherited],
             "uncorrected": [i + 1 for i in mirror_uncorrected],
+            # computed off-diagonal pairs projected on their s_i s_j parity part (count; 1-based pairs in the log)
+            "projected_pairs": len(mirror_projected_pairs),
         },
     }
 
