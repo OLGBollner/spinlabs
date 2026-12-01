@@ -74,7 +74,7 @@ def main():
         "packages": {s: {sch: C.SYSTEMS[s]["packages"][sch] for sch in C.SCHEMES} for s in values},
         "quantity": "D = 3/2 D_zz, E = (D_xx - D_yy)/2 of the ground-state tensor; UO with the 3/2 spin correction",
         "experiment": {k: f"{DEFECT_INFO[k]['d_experiment']} MHz ({DEFECT_INFO[k]['cite']})"
-                       for k in ("DiV", "V_Si", "NV")} | {"ClV": "none", "OV": "none"},
+                       for k in ("DiV", "V_Si", "OV", "NV")} | {"ClV": "none"},
         "E columns": f"shown only if some |E| >= {E_MIN_MHZ} MHz: {'shown' if show_e else 'not shown'}",
     }
     rec.data["numbers"] = {"D and E (MHz)": {s: {sch: {"D": v[0], "E": v[1]} for sch, v in d.items()}
