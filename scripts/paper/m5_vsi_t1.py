@@ -5,7 +5,7 @@ V2 into it), T1 fitted to the doublet's summed population; the {+-3/2} doublet g
 difference between the two doublets relaxes, the Kramers-partner rates are zero), so it is not drawn.
 
 Experiment, only datasets in experimental_data/V_Si, never interpolated: Simin et al. (2017), 1/T1 (Hz) against
-temperature, drawn as T1 = 1/rate; Donà et al. (2026), T1 (ms) of the left line, 80-300 K. Their central line
+temperature, drawn as T1 = 1/rate; Donà et al. (2026), T1 (ms) of the left line, the +1/2 <-> +3/2 transition, 80-300 K. Their central line
 (T1_central) is the transition between the +1/2 and -1/2 sublevels, not the relaxation the {+-1/2} doublet T1
 describes, so it is not drawn. The dashed line marks the onset of the phonon-limited regime from their fit
 (phonon_limited.py): 42.5 K, an upper limit since their temperature-independent term is given only as A0 <= 0.1 1/s.
@@ -27,8 +27,8 @@ from spinlabs.experimental import read_experimental_csv
 SYSTEM = "V_Si_576"
 STATE = "ms_pm1_2"
 STATE_LABEL = r"$m_s=\pm1/2$"
-# (source, legend text, series used: None for all). Donà: only the left line; the central line is the +1/2 <-> -1/2
-# transition, not the doublet relaxation drawn here.
+# (source, legend text, series used: None for all). Donà: only the left line (+1/2 <-> +3/2); the central line is the
+# +1/2 <-> -1/2 transition, not the doublet relaxation drawn here.
 EXPERIMENT = (("Simin_2017", "Simin 2017", None), ("Dona_2026", "Donà 2026", ("T1_left",)))
 
 
@@ -103,7 +103,7 @@ def main():
         "Debye C (1/meV^2)": debye,
         "experiment": {"found": [f"{source} ({label})" for source, label, *_ in exp],
                        "used as": "Simin 2017: 1/T1 in Hz, drawn as T1 = 1/rate; Donà 2026: T1 in ms, left line only "
-                                  "(the central line is the +1/2 <-> -1/2 transition)"},
+                                  "(+1/2 <-> +3/2; the central line is the +1/2 <-> -1/2 transition)"},
     }
     nums = {f"T1 {sch} {STATE} (s)": at(T, res[sch], C.QUOTE_T) for sch in C.SCHEMES}
     nums.update({f"T1 {sch} {STATE}, no mirror projection (s)": at(T, band[sch], C.QUOTE_T) for sch in C.SCHEMES})
