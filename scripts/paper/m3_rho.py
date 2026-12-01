@@ -5,13 +5,14 @@ unordered pair once; computed couplings, no fill; pairs excluded as inconsistent
 off-diagonal pairs (|gap| < ~20 meV in both schemes); NV- (512), ClV+ (576), V_Si- (576) and OV0 (128) have the
 diagonal V^(ll) only (V_Si- (576) UO lacks modes 1712 and 1717, whose pairs drop out of the shared ones). Channels V00, V+-, V0+-. The weighted SD of the per-mode (per-pair) ratios r = |V_UO| / |V_AO| about rho,
 weights V_AO^2 (modes with V_AO = 0 carry no weight), is drawn as the width of a Gaussian centred at rho (one per
-system and channel, equal peak heights, marker at rho); the second-order axis stops at rho = 3, so the wide ClV+ V00
+system and channel, drawn from above as a band whose opacity follows the Gaussian, peak-normalized, marker at rho); the second-order axis stops at rho = 3, so the wide ClV+ V00
 distribution is cut there. No mode filter.
 Couplings in MHz as they enter the rates (ZFSManager of the production packages): UO includes the spin
 correction, x3/2 for the S = 1 defects and x2/3 for V_Si- (S = 3/2).
 """
 
 import numpy as np
+from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MultipleLocator
 
@@ -23,7 +24,9 @@ from common import Record, computed_pairs, couplings
 SYSTEMS = ("NV_512", "DiV_128", "ClV_576", "V_Si_576", "OV_128")
 KEYS = {1: {"V00": "V_0_0", "Vpm": "V_p_m", "V0pm": "V_0_pm"},
         2: {"V00": "V2_0_0", "Vpm": "V2_p_m", "V0pm": "V2_0_pm"}}
-RIDGE_HEIGHT = 0.8  # Gaussian peak height in row units (rows 1 apart)
+OFFSETS = {"V00": 0.22, "Vpm": 0.0, "V0pm": -0.22}  # channel rows within a system (systems 1 apart)
+BAND_HEIGHT = 0.17  # height of a channel's band, row units
+BAND_ALPHA = 0.85  # opacity at the Gaussian's peak (at rho)
 XMAX = {1: None, 2: 3.0}  # x limit per order; None: largest rho + 2 SD, rounded up to 0.5, at most 3
 
 
@@ -70,22 +73,25 @@ def main():
     plt = C.style()
     rec = Record("M3", "Coupling ratio rho, first and second order", "scripts/paper/m3_rho.py", "main")
     res = compute()
-    fig, axes = plt.subplots(1, 2, figsize=(C.SINGLE, 0.5 + 0.55 * len(SYSTEMS)), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(C.SINGLE, 0.5 + 0.47 * len(SYSTEMS)), sharey=True)
     ys = {s: len(SYSTEMS) - 1 - k for k, s in enumerate(SYSTEMS)}
     for k, (ax, order) in enumerate(zip(axes, (1, 2))):
         xmax = XMAX[order] or min(3.0, np.ceil(2 * max(res[(order, s, ch)]["rho"] + 2 * res[(order, s, ch)]["sd"]
                                                        for s in SYSTEMS for ch in C.CHANNELS)) / 2)
         x = np.linspace(0.0, xmax, 600)
         for s in SYSTEMS:
-            base = ys[s] - RIDGE_HEIGHT / 2
-            ax.axhline(base, color=C.COLORS["ref"], lw=0.4, alpha=0.6, zorder=0)
             for ch in C.CHANNELS:
                 v = res[(order, s, ch)]
-                g = base + RIDGE_HEIGHT * np.exp(-0.5 * ((x - v["rho"]) / v["sd"]) ** 2)
-                ax.plot(x, g, color=C.COLORS[ch], lw=1.1)
+                y = ys[s] + OFFSETS[ch]
+                # the Gaussian seen from above: one band, opacity = its density (peak-normalized)
+                band = np.zeros((1, len(x), 4))
+                band[..., :3] = to_rgb(C.COLORS[ch])
+                band[..., 3] = BAND_ALPHA * np.exp(-0.5 * ((x - v["rho"]) / v["sd"]) ** 2)
+                ax.imshow(band, extent=(0.0, xmax, y - BAND_HEIGHT / 2, y + BAND_HEIGHT / 2), aspect="auto",
+                          interpolation="bilinear", origin="lower", zorder=1)
                 if v["rho"] <= xmax:
-                    ax.plot(v["rho"], base + RIDGE_HEIGHT, ls="none", marker=C.CHANNEL_MARKERS[ch], ms=3.5,
-                            color=C.COLORS[ch], mec="white", mew=0.4, zorder=3)
+                    ax.plot(v["rho"], y, ls="none", marker=C.CHANNEL_MARKERS[ch], ms=3.5, color=C.COLORS[ch],
+                            mfc="white", mec=C.COLORS[ch], mew=0.9, zorder=3)
         ax.axvline(1.0, color=C.COLORS["ref"], ls="--", lw=0.8, zorder=0)
         ax.set_xlabel(r"$\rho$")
         ax.set_xlim(0, xmax)
@@ -94,8 +100,8 @@ def main():
         C.panel_letter(ax, k, x=0.0, y=1.02)
         ax.grid(True, axis="x", ls=":", lw=0.5, alpha=0.6)
     axes[0].set_yticks([ys[s] for s in SYSTEMS], [C.SYSTEMS[s]["label"] for s in SYSTEMS])
-    axes[0].set_ylim(-0.6, len(SYSTEMS) - 0.4)
-    handles = [Line2D([], [], color=C.COLORS[ch], lw=1.1, marker=C.CHANNEL_MARKERS[ch], ms=3.5, mec="white", mew=0.4,
+    axes[0].set_ylim(-0.5, len(SYSTEMS) - 0.5)
+    handles = [Line2D([], [], ls="none", color=C.COLORS[ch], marker=C.CHANNEL_MARKERS[ch], ms=4, mfc="white", mec=C.COLORS[ch], mew=0.9,
                       label=C.CHANNEL_LABELS[ch]) for ch in C.CHANNELS]
     fig.legend(handles=handles, loc="upper center", ncol=3, bbox_to_anchor=(0.6, 1.1), fontsize=C.FONT - 1,
                handletextpad=0.3)
@@ -109,7 +115,7 @@ def main():
                "pairs left out)",
         "second-order pairs used": {s: int(len(shared_pairs(s)[0])) for s in SYSTEMS},
         "weighted SD": "sqrt(sum w (r - rho)^2 / sum w), r = |V_UO|/|V_AO| per mode/pair, w = V_AO^2; drawn as the "
-                       "width of a Gaussian centred at rho (equal peak heights, marker at rho), cut at the axis "
+                       "width of a Gaussian centred at rho, drawn as a band with opacity = the peak-normalized density (marker at rho), cut at the axis "
                        f"limits (second order at rho = {XMAX[2]:g})",
         "mode filter": "none",
         "ClV_576, V_Si_576 second order": "diagonal V^(ll) from central differences (f(+Q) + f(-Q) - 2 f(0)) / Q^2",
