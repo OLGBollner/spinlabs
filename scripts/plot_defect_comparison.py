@@ -106,10 +106,10 @@ def _legend(fig, handles, labels, ncol):
 
 
 def plot_couplings(result, out):
-    columns = (("V1", "V_0_pm", r"$F^{(1)}_{0\pm}$ (MHz$^2$/meV)", False),
-               ("V1", "V_p_m", r"$F^{(1)}_{+-}$ (MHz$^2$/meV)", False),
-               ("V2_diag", "V2_0_pm", r"$\sqrt{F^{(2)}_{0\pm}}$ (MHz/meV$^{1/2}$)", True),
-               ("V2_diag", "V2_p_m", r"$\sqrt{F^{(2)}_{+-}}$ (MHz/meV$^{1/2}$)", True))
+    columns = (("V1", "V_0_pm", r"$J^{(1)}_{0\pm}$ (MHz$^2$/meV)", False),
+               ("V1", "V_p_m", r"$J^{(1)}_{+-}$ (MHz$^2$/meV)", False),
+               ("V2_diag", "V2_0_pm", r"$\sqrt{J^{(2)}_{0\pm}}$ (MHz/meV$^{1/2}$)", True),
+               ("V2_diag", "V2_p_m", r"$\sqrt{J^{(2)}_{+-}}$ (MHz/meV$^{1/2}$)", True))
     fig, axes = _grid(len(columns))
     for row, (method, method_label) in enumerate(METHODS):
         for col, (group, key, ylabel, root) in enumerate(columns):

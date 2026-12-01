@@ -96,7 +96,7 @@ if __name__ == "__main__":
 
                 smooth_x, smooth_y = smear_data(freqs, coupling_strength, 1, sigma)
                 ax2.plot(
-                    smooth_x, smooth_y, color=color, linewidth=2, label=plot_name + r"$F^{(1)}$" + f" {sim_type[0]}"
+                    smooth_x, smooth_y, color=color, linewidth=2, label=plot_name + r"$J^{(1)}$" + f" {sim_type[0]}"
                 )
         else:
             if not args.ipr:
