@@ -1,6 +1,6 @@
 """M1: LaTeX table of the zero-field splitting D (and E where nonzero), AO / UO / experiment.
 
-Cells: ClV+ (576), VV0 (128), V_Si- (576, 128), NV- (512, 64). D = 3/2 D_zz and E = (D_xx - D_yy)/2 of the packaged ground-state
+Cells: ClV+ (576), VV0 (128), V_Si- (576, 128), OV0 (128), NV- (512, 64). D = 3/2 D_zz and E = (D_xx - D_yy)/2 of the packaged ground-state
 tensor (UO packages carry the 3/2 spin correction).
 """
 
@@ -14,6 +14,7 @@ ROWS = [  # (defect key, LaTeX name, configuration, base crystal, cells)
     ("ClV", r"ClV$^{+}$", "kk", "4H-SiC", ["ClV_576"]),
     ("DiV", r"VV$^{0}$", "kk", "4H-SiC", ["DiV_128"]),
     ("V_Si", r"V$_{\mathrm{Si}}^{-}$", "k", "4H-SiC", ["V_Si_576", "V_Si_128"]),
+    ("OV", r"OV$^{0}$", "hh", "4H-SiC", ["OV_128"]),
     ("NV", r"NV$^{-}$", "---", "Diamond", ["NV_512", "NV_64"]),
 ]
 E_MIN_MHZ = 1.0  # |E| below this is numerical noise of an axial (C3v) defect: the E columns are left out
@@ -73,7 +74,7 @@ def main():
         "packages": {s: {sch: C.SYSTEMS[s]["packages"][sch] for sch in C.SCHEMES} for s in values},
         "quantity": "D = 3/2 D_zz, E = (D_xx - D_yy)/2 of the ground-state tensor; UO with the 3/2 spin correction",
         "experiment": {k: f"{DEFECT_INFO[k]['d_experiment']} MHz ({DEFECT_INFO[k]['cite']})"
-                       for k in ("DiV", "V_Si", "NV")} | {"ClV": "none"},
+                       for k in ("DiV", "V_Si", "NV")} | {"ClV": "none", "OV": "none"},
         "E columns": f"shown only if some |E| >= {E_MIN_MHZ} MHz: {'shown' if show_e else 'not shown'}",
     }
     rec.data["numbers"] = {"D and E (MHz)": {s: {sch: {"D": v[0], "E": v[1]} for sch, v in d.items()}
