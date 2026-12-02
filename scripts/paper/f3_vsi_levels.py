@@ -70,9 +70,9 @@ def arrow(ax, p, q, color, ls="-", lw=0.9, z=3):
 
 
 def draw(plt, d_sign):
-    fig, ax = plt.subplots(figsize=(C.SINGLE, 2.62))  # the y range below, at the former 3.2 in per 0.98
+    fig, ax = plt.subplots(figsize=(C.SINGLE, 2.42))  # the y range below, at the former 3.2 in per 0.98
     ax.set_xlim(0, 1)
-    ax.set_ylim(0.04, 0.84)
+    ax.set_ylim(0.10, 0.84)
     ax.axis("off")
     y_hi, y_lo = 0.70, 0.22
     upper, lower = ((0.5, -0.5), (1.5, -1.5)) if d_sign < 0 else ((1.5, -1.5), (0.5, -0.5))
@@ -99,10 +99,8 @@ def draw(plt, d_sign):
         dx = -0.035 if x < 0.5 else 0.035
         arrow(ax, (x + dx, yb), (x + dx, yt), COL["dm1"])
         xt = x + dx + (-0.018 if dx < 0 else 0.018)
-        ax.text(xt, (yt + yb) / 2 + 0.01, r"$V_{\Delta 1}$", color=COL["dm1"], fontsize=C.FONT - 1,
-                ha="right" if dx < 0 else "left", va="bottom")
-        ax.text(xt, (yt + yb) / 2 - 0.01, r"$6\times$", color="k", fontsize=C.FONT - 1.5,
-                ha="right" if dx < 0 else "left", va="top")
+        ax.text(xt, (yt + yb) / 2, r"$6|V_{\Delta 1}|^2$", color=COL["dm1"], fontsize=C.FONT - 1,
+                ha="right" if dx < 0 else "left", va="center")
     # dm = 2: +3/2 <-> -1/2 and -3/2 <-> +1/2 (diagonals)
     for a, b in ((1.5, -0.5), (-1.5, 0.5)):
         top, bot = (a, b) if at_top(a) else (b, a)
@@ -110,10 +108,8 @@ def draw(plt, d_sign):
         xt += 0.02 if xt < 0.5 else -0.02
         xb += 0.02 if xb < 0.5 else -0.02
         arrow(ax, (xb, yb), (xt, yt), COL["dm2"])
-    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 + 0.09, r"$3\times$", color="k", fontsize=C.FONT - 1.5, ha="center",
-            va="center")
-    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 - 0.09, r"$V_{\Delta 2}$", color=COL["dm2"], fontsize=C.FONT - 1,
-            ha="center", va="center")
+    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 + 0.12, r"$3|V_{\Delta 2}|^2$", color=COL["dm2"],
+            fontsize=C.FONT - 1, ha="center", va="center")
     # forbidden: within each doublet (horizontal, gray dashed, crossed)
     for y in (y_hi, y_lo):
         xa, xb = xl + w / 2 + 0.012, xr - w / 2 - 0.012
@@ -133,11 +129,6 @@ def draw(plt, d_sign):
     ax.plot([xb - 0.015, xl - w / 2 - 0.01], [y_hi, y_hi], color=C.COLORS["ref"], lw=0.4, ls=":")
     ax.plot([xb - 0.015, xl - w / 2 - 0.01], [y_lo, y_lo], color=C.COLORS["ref"], lw=0.4, ls=":")
     ax.text(xb - 0.02, (y_hi + y_lo) / 2, r"$2|D|$", ha="right", va="center", fontsize=C.FONT - 1)
-    # optically pumped doublet
-    yp = y_hi if 0.5 in upper else y_lo
-    # above the upper doublet's forbidden arrow, or (D > 0: the pumped doublet lower) below the lower one
-    ax.text(0.5 * (xl + xr), yp + (0.19 if yp == y_hi else -0.145), r"optically pumped ($\pm\frac{1}{2}$)",
-            ha="center", va="center", fontsize=C.FONT - 2.5, style="italic", color=C.COLORS["ref"])
     # no legend: each channel is labelled at its arrows (V_D1 vertical, V_D2 diagonal, V_D0 energy modulation);
     # the n x factors (|<m'|F|m>|^2 relative to the spin-1 transition) are explained in the caption
     return fig
