@@ -70,9 +70,9 @@ def arrow(ax, p, q, color, ls="-", lw=0.9, z=3):
 
 
 def draw(plt, d_sign):
-    fig, ax = plt.subplots(figsize=(C.SINGLE, 2.75))  # the y range below, at the former 3.2 in per 0.98
+    fig, ax = plt.subplots(figsize=(C.SINGLE, 2.62))  # the y range below, at the former 3.2 in per 0.98
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 0.84)
+    ax.set_ylim(0.04, 0.84)
     ax.axis("off")
     y_hi, y_lo = 0.70, 0.22
     upper, lower = ((0.5, -0.5), (1.5, -1.5)) if d_sign < 0 else ((1.5, -1.5), (0.5, -0.5))
@@ -138,9 +138,8 @@ def draw(plt, d_sign):
     # above the upper doublet's forbidden arrow, or (D > 0: the pumped doublet lower) below the lower one
     ax.text(0.5 * (xl + xr), yp + (0.19 if yp == y_hi else -0.145), r"optically pumped ($\pm\frac{1}{2}$)",
             ha="center", va="center", fontsize=C.FONT - 2.5, style="italic", color=C.COLORS["ref"])
-    # no legend: each channel is labelled at its arrows (V_D1 vertical, V_D2 diagonal, V_D0 energy modulation)
-    ax.text(0.5, 0.035, r"$n\times$: $|\langle m'|F|m\rangle|^2$ relative to the spin-1 transition",
-            ha="center", va="center", fontsize=C.FONT - 2.5)
+    # no legend: each channel is labelled at its arrows (V_D1 vertical, V_D2 diagonal, V_D0 energy modulation);
+    # the n x factors (|<m'|F|m>|^2 relative to the spin-1 transition) are explained in the caption
     return fig
 
 
