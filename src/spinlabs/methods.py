@@ -22,6 +22,21 @@ from pathlib import Path
 
 
 HSE_SUFFIX = "_HSE"  # folder-name suffix of HSE06 runs: ZFS_AO_HSE, convergence_test_FD_HSE, UO_HSE, ...
+# Exchange-correlation functionals a package records (RawZFSData.functional, the registry's functional column)
+FUNCTIONAL_PBE = "PBE"
+FUNCTIONAL_HSE = "HSE06"
+_FUNCTIONALS = {"pbe": FUNCTIONAL_PBE, "hse": FUNCTIONAL_HSE, "hse06": FUNCTIONAL_HSE}
+
+
+def normalize_functional(name: str | None) -> str:
+    """The canonical functional (PBE, HSE06) of any spelling (pbe, hse, HSE06, ...); None or empty is PBE, the
+    functional of every package from before it was recorded. ValueError for an unknown one."""
+    if name is None or str(name).strip() in ("", "None"):
+        return FUNCTIONAL_PBE
+    found = _FUNCTIONALS.get(str(name).strip().lower())
+    if found is None:
+        raise ValueError(f"unknown functional {name!r} (known: PBE, HSE06)")
+    return found
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ import numpy as np
 from scipy import constants as Cn
 
 from spinlabs.constants import CONSTANTS
-from spinlabs.methods import spin_corrected
+from spinlabs.methods import FUNCTIONAL_HSE, normalize_functional, spin_corrected
 from spinlabs.serialization import FieldSpec, SchemaError, load_npz, save_npz, _fields_from_npz, warn_unknown_keys
 
 from spinlabs.logging_utils import get_logger
@@ -1283,16 +1283,25 @@ class RawZFSData:
     # Full spin decontamination (calc_method full_decont): which spin sublevel's determinant these
     # tensors belong to, e.g. ms_1 or ms_0_127 (spinlabs.decont.sublevel_info). One file per sublevel.
     spin_sublevel: Optional[str] = None
+    # Exchange-correlation functional of the runs (spinlabs.methods.normalize_functional): "HSE06" for HSE06 trees
+    # (ZFS_<label>_HSE, <label>_HSE bases; spinlabs.vasp.hse), else "PBE"; data from before the key reads as PBE.
+    functional: Optional[str] = None
 
     def __post_init__(self):
         # the canonical method (AO, UO, full_decont), whatever name it was given (legacy all_bands, ...)
         self.calc_method = normalize_calc_method(self.calc_method)
+        self.functional = normalize_functional(self.functional)
         if self.first_order_minus and self.second_order:
             raise ValueError(
                 "Cannot mix central and forward differences: the data has both -Q first-order runs "
                 "(first_order_minus, central) and second-order pair runs (second_order, forward). "
                 "Package either the -Q runs (--central) or the second-order trees, not both."
             )
+
+    @property
+    def is_hse(self) -> bool:
+        """Whether the runs used the HSE06 hybrid functional (functional FUNCTIONAL_HSE)."""
+        return self.functional == FUNCTIONAL_HSE
 
     def check_central(self) -> None:
         """Raise when there are -Q runs but no +Q runs to take central differences with."""
@@ -1431,6 +1440,8 @@ class RawZFSData:
                 "Cannot combine perturbation datasets displaced along aligned and along unaligned phonon modes: "
                 "their E modes are different vectors."
             )
+        if self.is_hse != other.is_hse:
+            raise ValueError("Cannot combine PBE and HSE06 perturbation datasets: their tensors differ.")
 
         merged_metadata = dict(self.metadata)
         for k, v in other.metadata.items():
@@ -1465,6 +1476,7 @@ class RawZFSData:
             vasp_settings=_merge_vasp_settings(self.vasp_settings, other.vasp_settings),
             first_order_minus=merged_minus,
             spin_sublevel=self.spin_sublevel,
+            functional=self.functional or other.functional,
         )
 
     def __add__(self, other: RawZFSData) -> RawZFSData:
@@ -1532,6 +1544,7 @@ class RawZFSData:
             vasp_settings=self.vasp_settings,
             first_order_minus=converted(self.first_order_minus),
             spin_sublevel=self.spin_sublevel,
+            functional=self.functional,
         )
 
     def enrich_with_spectrum(self, spectrum: PhononSpectrum) -> None:
@@ -1584,7 +1597,9 @@ class RawZFSData:
 
     def _default_name(self):
         sublevel = f"_{self.spin_sublevel}" if self.spin_sublevel else ""
-        return f"{self.defect}_{self.cell_size}_raw_zfs_data_{self.calc_method}{sublevel}_{self.order_suffix}.npz"
+        functional = "_HSE" if self.is_hse else ""  # the method's HSE06 folders carry the same suffix
+        return (f"{self.defect}_{self.cell_size}_raw_zfs_data_{self.calc_method}{functional}{sublevel}_"
+                f"{self.order_suffix}.npz")
 
     SCHEMA = [
         FieldSpec("defect", "str"),
@@ -1617,6 +1632,7 @@ class RawZFSData:
         ),
         FieldSpec("first_order_minus", "dict", optional=True, encode=_encode_first_order, decode=_decode_order_dict),
         FieldSpec("spin_sublevel", "str", optional=True),
+        FieldSpec("functional", "str", optional=True),
         FieldSpec(
             "vasp_settings",
             "str",
@@ -1738,6 +1754,9 @@ class RawZFSData:
         sublevels = {f.get("spin_sublevel") for f in scaled_fields}
         if len(sublevels) > 1:
             raise ValueError(f"Cannot load files of different spin sublevels together: {sorted(map(str, sublevels))}")
+        functionals = {normalize_functional(f.get("functional")) for f in scaled_fields}
+        if len(functionals) > 1:
+            raise ValueError("Cannot load PBE and HSE06 perturbation files together")
 
         order = base.get("order")
         if second_order or first_order_minus:
@@ -1764,6 +1783,7 @@ class RawZFSData:
             second_order=second_order,
             first_order_minus=first_order_minus,
             spin_sublevel=base.get("spin_sublevel"),
+            functional=functionals.pop(),
         )
         for fields in scaled_fields:
             obj.vasp_settings = _merge_vasp_settings(obj.vasp_settings, fields.get("vasp_settings"))
@@ -1801,7 +1821,7 @@ class RawZFSData:
         for name, raw in sets.items():
             if bool(raw.aligned) != bool(high.aligned):
                 raise ValueError(f"sublevel {name}: aligned {raw.aligned} != {high.aligned}")
-            for attr in ("defect", "cell_size", "pert_scale", "displacement_convention"):
+            for attr in ("defect", "cell_size", "pert_scale", "displacement_convention", "functional"):
                 if getattr(raw, attr) != getattr(high, attr):
                     raise ValueError(f"sublevel {name}: {attr} {getattr(raw, attr)} != {getattr(high, attr)}")
         if high.spin is not None and not np.isclose(high.spin, spin):

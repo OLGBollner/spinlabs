@@ -57,7 +57,14 @@ trees copy the ground state's INCAR, and the runs start from its CHGCAR. Their j
 `KEEP_WAVECAR=${KEEP_WAVECAR:-1}`: each finished run keeps its WAVECAR. The run checks compare an
 HSE06 run with its HSE06 ground state. Run with a Gamma-only build, e.g. `--vasp-binary .../vasp_gam`;
 it gives correct D tensors with NCORE = 1 (the setup check warns about a gamma-only build only for
-NCORE > 1, issue 33). Packaging HSE06 trees (`spinlabs package`) is not supported yet.
+NCORE > 1, issue 33).
+
+`spinlabs package` finds the HSE06 trees and convergence folders by their `_HSE` names and packages them
+apart from the PBE ones: into `<defect>_<cell>/pert_<p>/<label>_HSE/` (files `..._raw_zfs_data_AO_HSE_12d.npz`),
+d0 and settings from `ZFS_<label>_HSE`, the functional recorded in the file and in the registry (HSE06).
+A folder whose INCAR contradicts its name (hybrid in a PBE folder, or the reverse) is not packaged.
+`--functional pbe|hse` packages one of the two; registry lookups (`find_packaged`, `find_convergence`) return
+PBE packages unless asked for HSE06.
 
 ## Perturbation runs
 

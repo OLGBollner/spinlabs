@@ -96,7 +96,8 @@ CREATE TABLE IF NOT EXISTS files (
     pert_scale REAL,
     sha256 TEXT,
     registered_at TEXT NOT NULL,
-    spin_sublevel TEXT               -- full_decont files: the spin sublevel, e.g. ms_0_127
+    spin_sublevel TEXT,              -- full_decont files: the spin sublevel, e.g. ms_0_127
+    functional TEXT                  -- PBE or HSE06 (spinlabs.methods.normalize_functional); NULL: PBE
 );
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
@@ -152,6 +153,9 @@ def ensure_db() -> sqlite3.Connection:
     # Migration: files from before the full spin decontamination have no spin_sublevel column.
     if "spin_sublevel" not in {row[1] for row in conn.execute("PRAGMA table_info(files)")}:
         conn.execute("ALTER TABLE files ADD COLUMN spin_sublevel TEXT")
+    # Migration: files from before HSE06 packages have no functional column; their rows (NULL) are PBE.
+    if "functional" not in {row[1] for row in conn.execute("PRAGMA table_info(files)")}:
+        conn.execute("ALTER TABLE files ADD COLUMN functional TEXT")
     # Migration: registrys created before the runs table grew the analysis-
     # index columns (replacing runs_index.csv) need the columns added.
     existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
@@ -222,24 +226,29 @@ def register_file(
     pert_order: list[int] | int | None = None,
     pert_scale: float | None = None,
     spin_sublevel: str | None = None,
+    functional: str | None = None,
 ) -> int:
     """Insert or update a file row (re-registering overwrites metadata and hash).
 
     ``pert_order`` is normalized to a JSON list (e.g. ``[1, 2]`` for combined data).
     ``spin_sublevel`` names the spin sublevel of a full-decontamination file (SUBLEVEL_KINDS).
+    ``functional`` is stored canonical (PBE, HSE06; spinlabs.methods.normalize_functional); None is PBE.
     """
+    from spinlabs.methods import normalize_functional
+
     path = str(Path(path).resolve())
     digest = sha256_of(path) if Path(path).exists() else None
     orders = _normalize_orders(pert_order)
     conn.execute(
         """INSERT INTO files (path, kind, defect, cell_size, calc_method, pert_order, pert_scale, sha256,
-                              registered_at, spin_sublevel)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                              registered_at, spin_sublevel, functional)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(path) DO UPDATE SET
              kind=excluded.kind, defect=excluded.defect, cell_size=excluded.cell_size,
              calc_method=excluded.calc_method, pert_order=excluded.pert_order,
              pert_scale=excluded.pert_scale, sha256=excluded.sha256,
-             registered_at=excluded.registered_at, spin_sublevel=excluded.spin_sublevel""",
+             registered_at=excluded.registered_at, spin_sublevel=excluded.spin_sublevel,
+             functional=excluded.functional""",
         (
             path,
             kind,
@@ -251,6 +260,7 @@ def register_file(
             digest,
             _now(),
             spin_sublevel,
+            normalize_functional(functional),
         ),
     )
     conn.commit()
@@ -281,13 +291,14 @@ def package_digest(conn: sqlite3.Connection, path: str | Path) -> str:
             raise UnregisteredPackageError(unregistered_warning([path]))
         return hashlib.sha256("".join(package_digest(conn, m) for m in sorted(members)).encode()).hexdigest()
     row = conn.execute(
-        """SELECT kind, defect, cell_size, calc_method, pert_order, pert_scale, sha256, registered_at, spin_sublevel
+        """SELECT kind, defect, cell_size, calc_method, pert_order, pert_scale, sha256, registered_at, spin_sublevel,
+                  functional
            FROM files WHERE path = ?""",
         (str(path),),
     ).fetchone()
     if row is None:
         raise UnregisteredPackageError(unregistered_warning([path]))
-    kind, defect, cell_size, calc_method, pert_order, pert_scale, digest, registered_at, spin_sublevel = row
+    kind, defect, cell_size, calc_method, pert_order, pert_scale, digest, registered_at, spin_sublevel, functional = row
     registered = datetime.fromisoformat(registered_at)
     if registered.tzinfo is None:
         registered = registered.replace(tzinfo=timezone.utc)
@@ -298,6 +309,7 @@ def package_digest(conn: sqlite3.Connection, path: str | Path) -> str:
         conn, path, kind,
         defect=defect, cell_size=cell_size, calc_method=calc_method,
         pert_order=sorted(stored_orders(pert_order)) or None, pert_scale=pert_scale, spin_sublevel=spin_sublevel,
+        functional=functional,
     )
     (new,) = conn.execute("SELECT sha256 FROM files WHERE path = ?", (str(path),)).fetchone()
     if new != digest:
@@ -456,6 +468,22 @@ def unregistered_warning(paths: list[Path]) -> str | None:
 SUBLEVEL_KINDS = {"packaged_zfs": "packaged_zfs_sublevel", "convergence": "convergence_sublevel"}
 
 
+ANY_FUNCTIONAL = "any"  # functional= value of the find_* queries that matches PBE and HSE06 rows alike
+
+
+def _functional_clause(functional: str | None) -> tuple[str, list[object]]:
+    """SQL (" AND ...") and parameters matching ``functional`` (PBE by default: rows from before the column,
+    NULL, are PBE); ANY_FUNCTIONAL or None match every row."""
+    from spinlabs.methods import FUNCTIONAL_PBE, normalize_functional
+
+    if functional is None or functional == ANY_FUNCTIONAL:
+        return "", []
+    name = normalize_functional(functional)
+    if name == FUNCTIONAL_PBE:
+        return " AND (functional IS NULL OR functional = ?)", [name]
+    return " AND functional = ?", [name]
+
+
 def find_sublevel_sets(
     conn: sqlite3.Connection,
     *,
@@ -464,26 +492,30 @@ def find_sublevel_sets(
     cell_size: int | str | None = None,
     pert_scale: float | None = None,
     latest: bool = False,
+    functional: str | None = "PBE",
 ) -> list[dict[str, Path]]:
     """Registered full-decontamination sets: {sublevel: file} per folder, oldest first.
 
     ``kind`` is packaged_zfs_sublevel (perturbation trees) or convergence_sublevel. With
-    ``latest`` one set per (defect, cell, pert scale) is kept, the newest by its folder's
-    registration (highest id).
+    ``latest`` one set per (defect, cell, pert scale, functional) is kept, the newest by its folder's
+    registration (highest id). ``functional``: PBE (default), HSE06 or ANY_FUNCTIONAL.
     """
-    sql = "SELECT id, path, defect, cell_size, pert_scale, spin_sublevel FROM files WHERE kind = ?"
+    sql = "SELECT id, path, defect, cell_size, pert_scale, functional, spin_sublevel FROM files WHERE kind = ?"
     params: list[object] = [kind]
+    clause, values = _functional_clause(functional)
+    sql += clause
+    params.extend(values)
     for column, value in (("defect", defect), ("cell_size", None if cell_size is None else int(cell_size)),
                           ("pert_scale", pert_scale)):
         if value is not None:
             sql += f" AND {column} = ?"
             params.append(value)
     sets: dict[Path, dict] = {}
-    for row_id, path, d, c, p, sublevel in conn.execute(sql + " ORDER BY id", params):
+    for row_id, path, d, c, p, f, sublevel in conn.execute(sql + " ORDER BY id", params):
         path = Path(path)
         if not path.exists():
             continue
-        entry = sets.setdefault(path.parent, {"id": row_id, "config": (d, c, p), "files": {}})
+        entry = sets.setdefault(path.parent, {"id": row_id, "config": (d, c, p, f or "PBE"), "files": {}})
         entry["id"] = max(entry["id"], row_id)
         entry["files"][sublevel or path.stem] = path
     ordered = sorted(sets.values(), key=lambda e: e["id"])
@@ -513,11 +545,12 @@ def _canonical(name):
 def package_info(conn: sqlite3.Connection, path: str | Path) -> dict | None:
     """Registry row of a package file, or of a full-decontamination set given by its folder.
 
-    Keys: id, kind, defect, cell_size, calc_method, pert_scale, pert_order (JSON list), registered_at.
+    Keys: id, kind, defect, cell_size, calc_method, pert_scale, pert_order (JSON list), registered_at,
+    functional (None: PBE).
     For a set: kind packaged_zfs_sublevel, its newest file's id and registration, and the orders
     every sublevel file has. None when the registry does not know the path.
     """
-    columns = "id, kind, defect, cell_size, calc_method, pert_scale, pert_order, registered_at"
+    columns = "id, kind, defect, cell_size, calc_method, pert_scale, pert_order, registered_at, functional"
     path = Path(path).resolve()
     if not path.is_dir():
         row = conn.execute(f"SELECT {columns} FROM files WHERE path = ?", (str(path),)).fetchone()
@@ -533,11 +566,11 @@ def package_info(conn: sqlite3.Connection, path: str | Path) -> dict | None:
 
 
 def _group_sublevel_sets(rows: list[tuple]) -> list[tuple]:
-    """(path, pert_order, defect, cell_size, calc_method, pert_scale) rows, oldest first, with the
+    """(path, pert_order, defect, cell_size, calc_method, pert_scale, functional) rows, oldest first, with the
     sublevel files of each full-decontamination set folded into one row for their folder.
 
     A set's orders are the ones every sublevel file has; it sorts by its newest file. Rows are
-    (id, path, pert_order, defect, cell_size, calc_method, pert_scale, kind).
+    (id, path, pert_order, defect, cell_size, calc_method, pert_scale, functional, kind).
     """
     out: list[tuple] = []
     sets: dict[Path, dict] = {}
@@ -566,24 +599,30 @@ def find_packaged(
     pert_scale: float | None = None,
     pert_order: list[int] | int | None = None,
     latest: bool = False,
+    functional: str | None = "PBE",
 ) -> list[Path]:
     """Packaged ZFS files matching the filters.
+
+    ``functional``: PBE (default; packages from before the key are PBE), HSE06, or ANY_FUNCTIONAL for both.
 
     A full-decontamination set (one file per spin sublevel, calc_method full_decont) counts as one
     package: its folder is returned, which RawZFSData.load turns into the decontaminated dataset.
 
     With ``latest`` one package per configuration (defect, cell, method,
-    pert-scale) is kept: the one with the most perturbation orders, and among
+    pert-scale, functional) is kept: the one with the most perturbation orders, and among
     those the newest (:func:`more_complete`), so repackaged data replaces older
     versions and a first-order-only package never hides one with second-order
     data. Newest is the latest first registration (highest id): re-registering
     a file keeps its id but rewrites ``registered_at``.
     """
     sql = (
-        "SELECT id, path, pert_order, defect, cell_size, calc_method, pert_scale, kind FROM files"
+        "SELECT id, path, pert_order, defect, cell_size, calc_method, pert_scale, functional, kind FROM files"
         " WHERE kind IN ('packaged_zfs', 'packaged_zfs_sublevel')"
     )
     params: list[object] = []
+    clause, values = _functional_clause(functional)
+    sql += clause
+    params.extend(values)
     if defect is not None:
         sql += " AND defect = ?"
         params.append(defect)
@@ -618,7 +657,8 @@ def find_packaged(
             # Rows are oldest first; a later package of the same configuration replaces it
             # unless it has fewer orders.
             orders = stored_orders(stored)
-            key = (config[0], config[1], _canonical(config[2]), config[3])  # an all_bands and an AO package compete
+            # an all_bands and an AO package compete; a PBE and an HSE06 one do not
+            key = (config[0], config[1], _canonical(config[2]), config[3], config[4] or "PBE")
             if more_complete(orders, newest[key][0] if key in newest else None):
                 newest.pop(key, None)
                 newest[key] = (orders, Path(p_))
@@ -774,8 +814,11 @@ def find_convergence(
     cell_sizes: Iterable[int | str] = (),
     calc_methods: Iterable[str] = (),
     latest: bool = False,
+    functional: str | None = "PBE",
 ) -> list[Path]:
     """Packaged convergence files ('package --conv') matching the filters, oldest first.
+
+    ``functional``: PBE (default; packs from before the key are PBE), HSE06, or ANY_FUNCTIONAL for both.
 
     A full-decontamination set (one file per spin sublevel) counts as one pack: its folder is
     returned, which spinlabs.convergence.load_convergence decontaminates.
@@ -789,6 +832,9 @@ def find_convergence(
     sql = ("SELECT path, defect, cell_size, calc_method, kind FROM files"
            " WHERE kind IN ('convergence', 'convergence_sublevel')")
     params: list[object] = []
+    clause, values = _functional_clause(functional)
+    sql += clause
+    params.extend(values)
     stored = [name for m in calc_methods for name in method_names(m)]
     for column, values in (("defect", list(defects)), ("cell_size", [int(c) for c in cell_sizes]),
                            ("calc_method", stored)):
