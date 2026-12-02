@@ -672,6 +672,8 @@ def build_perturbation_tree(
     force: bool = False,
     central: bool = False,
     decont: bool = False,
+    methods: list[str] | None = None,
+    hse: bool = False,
 ) -> list[str]:
     """Build ready-to-go perturbed ZFS run folders under a defect directory.
 
@@ -688,6 +690,8 @@ def build_perturbation_tree(
     tree: the analysis takes central differences from them (``spinlabs package --central``).
     With `decont` the trees (and convergence folder) run the full spin decontamination instead,
     one basis ``full_decont`` from ZFS_AO (see prepare_basis).
+    ``methods`` (AO, UO) builds only those bases. With ``hse`` the HSE06 trees: from the HSE ground states
+    (zfs_sources) into the bases AO_HSE, UO_HSE or FD_HSE, and convergence_test_<label>_HSE.
     Returns the list of failure messages (empty on success).
     """
     if not pert:
@@ -700,8 +704,8 @@ def build_perturbation_tree(
         jobs = [(order, p) for order in ("first_order", "second_order") for p in pert]
     failures: list[str] = []
     defect = out.name
-    sources = zfs_sources(out, decont=decont)
-    if decont:
+    sources = zfs_sources(out, decont=decont, methods=methods, hse=hse)
+    if decont and not hse:  # the HSE06 full-decont ground state ZFS_FD_HSE is the source itself
         failures.extend(build_decont_ground_state(out, vasp_binary=vasp_binary, max_hours=max_hours, force=force))
 
     phonon = resolve_sym_phonon(out, phonon)
@@ -710,7 +714,7 @@ def build_perturbation_tree(
     LOGGER.info(f"phonon data: {phonon}")
     for order, p in jobs:
         for basis, src in sources.items():
-            dst = basis_dir(out / order / f"pert_{p}", basis)  # an existing legacy-named tree is kept
+            dst = basis_dir(out / order / f"pert_{p}", basis, hse=hse)  # an existing legacy-named tree is kept
             if not _make_room(dst, force):
                 continue
             script_name = FIRST_ORDER_SCRIPT if order == "first_order" else SECOND_ORDER_SCRIPT
@@ -747,26 +751,37 @@ def build_perturbation_tree(
                 force=force,
                 decont=decont,
                 ground_state=False,  # built above
+                methods=methods,
+                hse=hse,
             )
         )
     return failures
 
 
-def zfs_sources(out: Path, decont: bool = False, methods: list[str] | None = None) -> dict[str, Path]:
+def zfs_sources(out: Path, decont: bool = False, methods: list[str] | None = None, hse: bool = False) -> dict[str, Path]:
     """method -> the defect's ground-state ZFS folder its trees take their input from: AO -> ZFS_AO and
     UO -> ZFS_UO (or their legacy names ZFS_hyp, ZFS_occup); with ``decont`` only full_decont -> ZFS_AO.
     ``methods`` (AO, UO) limits the first to those. Each must hold the VASP input.
+
+    With ``hse`` the HSE06 ground states instead (spinlabs init zfs --hse): AO -> ZFS_AO_HSE, UO -> ZFS_UO_HSE,
+    and full_decont -> ZFS_FD_HSE itself (its SCF INCAR); each INCAR must be a hybrid one (LHFCALC).
     """
     sources: dict[str, Path] = {}
-    wanted = {DECONT_BASIS: "AO"} if decont else {m: m for m in (methods or TREE_METHODS)}
+    if decont:
+        wanted = {DECONT_BASIS: DECONT_BASIS if hse else "AO"}
+    else:
+        wanted = {m: m for m in (methods or TREE_METHODS)}
     for basis, source in wanted.items():
-        src = ground_state_dir(out, source)
+        src = ground_state_dir(out, source, hse=hse)
         if not src.is_dir():
-            needed = " and ".join(METHODS[m].ground_state for m in set(wanted.values()))
-            raise FileNotFoundError(f"missing {src} -- {needed} must exist before creating perturbation folders")
+            needed = " and ".join(ground_state_dir(out, m, hse=hse).name for m in sorted(set(wanted.values())))
+            hint = " (spinlabs init zfs --hse)" if hse else ""
+            raise FileNotFoundError(f"missing {src} -- {needed} must exist before creating perturbation folders{hint}")
         for name in REQUIRED_FILES:
             if not (src / name).is_file():
                 raise FileNotFoundError(f"missing {name} in {src}")
+        if hse and not is_hse((src / "INCAR").read_text()):
+            raise ValueError(f"{src}/INCAR is not an HSE06 INCAR (no LHFCALC = .TRUE.)")
         sources[basis] = src
     return sources
 
@@ -855,6 +870,7 @@ def build_convergence_tree(
     decont: bool = False,
     ground_state: bool = True,
     methods: list[str] | None = None,
+    hse: bool = False,
 ) -> list[str]:
     """Step-size convergence folders of a defect: <out>/convergence_test_<AO|UO>/ (or the legacy test_all/occup).
 
@@ -865,8 +881,9 @@ def build_convergence_tree(
     defect folder and on one that already has its perturbation trees; existing convergence
     folders are kept unless `force`. With `decont`, one folder convergence_test_decont/ that runs
     the full spin decontamination (see prepare_basis), plus the defect's ground state ZFS_full
-    unless ``ground_state`` is False. ``methods`` (AO, UO) builds only those folders. Returns the list of
-    failure messages.
+    unless ``ground_state`` is False. ``methods`` (AO, UO) builds only those folders. With ``hse`` the HSE06
+    folders convergence_test_<label>_HSE from the HSE ground states (zfs_sources; ZFS_FD_HSE is not built here,
+    it comes from spinlabs init zfs --method decont --hse). Returns the list of failure messages.
     """
     steps = step_sizes(steps)
     if not modes or not steps:
@@ -878,10 +895,10 @@ def build_convergence_tree(
     failures: list[str] = []
     n_modes = n_modes_from_phonon(phonon)
     section(LOGGER, f"Convergence folders {out.name}: modes {modes}, steps {steps}, {displacement} displacements")
-    if decont and ground_state:
+    if decont and ground_state and not hse:
         failures.extend(build_decont_ground_state(out, vasp_binary=vasp_binary, max_hours=max_hours, force=force))
-    for basis, src in zfs_sources(out, decont=decont, methods=methods).items():
-        dst = convergence_dir(out, basis)  # an existing legacy-named folder is kept
+    for basis, src in zfs_sources(out, decont=decont, methods=methods, hse=hse).items():
+        dst = convergence_dir(out, basis, hse=hse)  # an existing legacy-named folder is kept
         if not _make_room(dst, force):
             continue
         failures.extend(
