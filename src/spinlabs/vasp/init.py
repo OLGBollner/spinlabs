@@ -115,8 +115,9 @@ def init_zfs(
     AO: ZFS_AO with the EIGENVAL occupations. UO: ZFS_UO with only the unpaired orbitals occupied.
     Both run as one self-consistent ZFS calculation (run_ground_state.sh, the runner's plain
     ground_state mode). full_decont: ZFS_full, the SCF that writes the WAVECAR and one ALGO=None
-    ms_*/INCAR per spin sublevel. A folder already filled is kept unless ``force``. With ``hse`` the INCAR
-    gets the HSE06 tags (spinlabs.vasp.hse); the perturbation trees built from the folder copy them.
+    ms_*/INCAR per spin sublevel. A folder already filled is kept unless ``force``. With ``hse`` the HSE06
+    ground state goes to its own folder, ZFS_AO_HSE, ZFS_UO_HSE or ZFS_FD_HSE (beside the PBE one), its INCAR
+    with the HSE06 tags (spinlabs.vasp.hse); the HSE06 trees (``--hse``) are built from it.
     """
     from spinlabs.vasp.occupations import prepare_relax_to_zfs
     from spinlabs.vasp.trees import (
@@ -129,7 +130,7 @@ def init_zfs(
     if key not in METHODS:
         raise ValueError(f"unknown method {method!r}")
     defect = relax.parent
-    dst = ground_state_dir(defect, key)
+    dst = ground_state_dir(defect, key, hse=hse)
     if dst.exists() and _filled(dst) and not force:
         LOGGER.info(f"exists, kept (--force refills it): {dst}")
         return []

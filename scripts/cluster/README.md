@@ -11,6 +11,8 @@ spinlabs init zfs NV_64/relax --method unpaired   # ZFS_UO: only the unpaired or
 spinlabs init zfs NV_64/relax --method decont     # ZFS_full: SCF + one ALGO=None run per spin sublevel
 spinlabs init convergence NV_64 --pert 0.025      # pick convergence modes, show them, ask, then build
                                                   # convergence_test_AO/ and convergence_test_UO/
+spinlabs init pert NV_64 --pert 0.025             # the perturbation trees first_order/ and second_order/
+                                                  # (pert_0.025/AO, UO; --method decont: full_decont)
 ```
 
 `spinlabs init convergence` symmetrizes the phonons (as for the trees), then picks `-n` (default 6)
@@ -29,16 +31,40 @@ UO (unpaired orbitals, spin-corrected) and full_decont; `--method` takes all/AO,
 
 ### HSE06
 
+HSE06 runs live beside the PBE ones, in folders named by the method's label and `_HSE`:
+
+| method | ground state | trees (`<order>/pert_<p>/`) | convergence |
+|---|---|---|---|
+| AO | `ZFS_AO_HSE` | `AO_HSE` | `convergence_test_AO_HSE` |
+| UO | `ZFS_UO_HSE` | `UO_HSE` | `convergence_test_UO_HSE` |
+| full decont | `ZFS_FD_HSE` | `FD_HSE` | `convergence_test_FD_HSE` |
+
+```bash
+spinlabs init zfs NV_64/relax --method all --hse          # ZFS_AO_HSE (likewise unpaired, decont)
+spinlabs init pert NV_64 --pert 0.05 --hse                # first_order/pert_0.05/AO_HSE, UO_HSE, ...
+spinlabs init convergence NV_64 --pert 0.05 --hse         # convergence_test_AO_HSE, convergence_test_UO_HSE
+```
+
 `spinlabs init zfs ... --hse` writes the hybrid-functional tags into the ground-state INCAR (any
 `--method`): LHFCALC = .TRUE., HFSCREEN = 0.2, AEXX = 0.25, AGGAX = 0.75, AGGAC = 1.00, LASPH = .TRUE.,
 ALGO = All, PREC = Accurate, PRECFOCK = Fast and NCORE = 1 (a tag the INCAR has is changed in place).
 NBANDS is fitted after them: with NCORE = 1 every MPI rank is a band group, so NBANDS goes up to a
-multiple of the job's ranks and the occupations list the extra bands as empty. Everything else is as
-for PBE: the trees built from the folder copy its INCAR, and the runs start from the ground state's
-CHGCAR. Their job scripts get `KEEP_WAVECAR=${KEEP_WAVECAR:-1}`: each finished run keeps its WAVECAR.
-Run with a Gamma-only build, e.g. `--vasp-binary .../vasp_gam`; it gives correct D tensors with
-NCORE = 1 (the setup check warns about a gamma-only build only for NCORE > 1, issue 33). Keep HSE and
-PBE in separate defect folders, since both use ZFS_AO/ and ZFS_UO/.
+multiple of the job's ranks and the occupations list the extra bands as empty. `init pert --hse` and
+`init convergence --hse` build the HSE06 trees from those folders (and stop if a source INCAR is not a
+hybrid one); the full-decont HSE06 trees take their input from `ZFS_FD_HSE` itself (made by
+`init zfs --method decont --hse`), so no ZFS_full is built for them. Everything else is as for PBE: the
+trees copy the ground state's INCAR, and the runs start from its CHGCAR. Their job scripts get
+`KEEP_WAVECAR=${KEEP_WAVECAR:-1}`: each finished run keeps its WAVECAR. The run checks compare an
+HSE06 run with its HSE06 ground state. Run with a Gamma-only build, e.g. `--vasp-binary .../vasp_gam`;
+it gives correct D tensors with NCORE = 1 (the setup check warns about a gamma-only build only for
+NCORE > 1, issue 33).
+
+`spinlabs package` finds the HSE06 trees and convergence folders by their `_HSE` names and packages them
+apart from the PBE ones: into `<defect>_<cell>/pert_<p>/<label>_HSE/` (files `..._raw_zfs_data_AO_HSE_12d.npz`),
+d0 and settings from `ZFS_<label>_HSE`, the functional recorded in the file and in the registry (HSE06).
+A folder whose INCAR contradicts its name (hybrid in a PBE folder, or the reverse) is not packaged.
+`--functional pbe|hse` packages one of the two; registry lookups (`find_packaged`, `find_convergence`) return
+PBE packages unless asked for HSE06.
 
 ## Perturbation runs
 
@@ -88,8 +114,8 @@ from that snapshot.
   `RUN_SECONDS=150 sh run_perturbation_first_order.sh`). An unfinished run restarts from its own
   CHGCAR when VASP left a complete one (`python -m spinlabs.vasp.restart CHGCAR`), else from
   the input's; a restart from its own density that crashes drops it for the next attempt.
-- `create_perturbation_tree.py`: build ready-to-go trees (`first_order`/`second_order` x
-  `AO`/`UO` x steps) from `<defect>/ZFS_AO` and `<defect>/ZFS_UO`,
+- `create_perturbation_tree.py` (or `spinlabs init pert`, the same with `--method` and `--hse`): build
+  ready-to-go trees (`first_order`/`second_order` x `AO`/`UO` x steps) from `<defect>/ZFS_AO` and `<defect>/ZFS_UO`,
   plus the convergence folders `convergence_test_AO/` and `convergence_test_UO/`. Defects set up
   before the rename keep their `ZFS_hyp`/`ZFS_occup`, `all_bands/`/`defect_band_approx/` and
   `convergence_test_all/occup` folders: those are found and used where they are.

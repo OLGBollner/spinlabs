@@ -137,12 +137,16 @@ def save_convergence(
     spin_sublevel: str | None = None,
     phonon_file: Path | None = None,
     aligned: bool | None = None,
+    functional: str | None = None,
 ) -> Path:
     """Write a scanned root to one .npz (with the ground-state tensor as 'd0' when given).
 
     ``spin_sublevel`` (full spin decontamination) names the sublevel the tensors belong to; it
-    is stored in the metadata and as a top-level ``spin_sublevel`` key.
+    is stored in the metadata and as a top-level ``spin_sublevel`` key. ``functional`` (PBE, HSE06;
+    spinlabs.methods.normalize_functional, None: PBE) goes to the metadata.
     """
+    from spinlabs.methods import normalize_functional
+
     extra: dict = {}
     if spin_sublevel is not None:
         extra["spin_sublevel"] = np.array(spin_sublevel)
@@ -174,6 +178,7 @@ def save_convergence(
         "spin_sublevel": spin_sublevel,
         "phonon_file": str(phonon_file or scan.phonon_file) if (phonon_file or scan.phonon_file) else None,
         "aligned": aligned if aligned is not None else scan.aligned,
+        "functional": normalize_functional(functional),
     }
     np.savez_compressed(
         output,

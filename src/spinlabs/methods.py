@@ -21,6 +21,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+HSE_SUFFIX = "_HSE"  # folder-name suffix of HSE06 runs: ZFS_AO_HSE, convergence_test_FD_HSE, UO_HSE, ...
+# Exchange-correlation functionals a package records (RawZFSData.functional, the registry's functional column)
+FUNCTIONAL_PBE = "PBE"
+FUNCTIONAL_HSE = "HSE06"
+_FUNCTIONALS = {"pbe": FUNCTIONAL_PBE, "hse": FUNCTIONAL_HSE, "hse06": FUNCTIONAL_HSE}
+
+
+def normalize_functional(name: str | None) -> str:
+    """The canonical functional (PBE, HSE06) of any spelling (pbe, hse, HSE06, ...); None or empty is PBE, the
+    functional of every package from before it was recorded. ValueError for an unknown one."""
+    if name is None or str(name).strip() in ("", "None"):
+        return FUNCTIONAL_PBE
+    found = _FUNCTIONALS.get(str(name).strip().lower())
+    if found is None:
+        raise ValueError(f"unknown functional {name!r} (known: PBE, HSE06)")
+    return found
+
+
 @dataclass(frozen=True)
 class Method:
     key: str  # canonical calc_method: stored in packages, the registry, folder and file names
@@ -46,6 +64,22 @@ class Method:
     def names(self) -> tuple[str, ...]:
         """Every name the method is known by: canonical, CLI and legacy."""
         return (self.key, *self.cli, *self.legacy)
+
+    # HSE06 runs live beside the PBE ones, in folders named by the label and the functional (HSE_SUFFIX)
+    @property
+    def hse_ground_state(self) -> str:
+        """<defect>/ZFS_<label>_HSE: the HSE06 ground state (spinlabs init zfs --hse)."""
+        return f"ZFS_{self.label}{HSE_SUFFIX}"
+
+    @property
+    def hse_convergence(self) -> str:
+        """<defect>/convergence_test_<label>_HSE: the HSE06 step-size convergence folder."""
+        return f"convergence_test_{self.label}{HSE_SUFFIX}"
+
+    @property
+    def hse_basis(self) -> str:
+        """<order>/pert_<p>/<label>_HSE: the HSE06 tree basis folder."""
+        return f"{self.label}{HSE_SUFFIX}"
 
 
 METHODS = {
@@ -112,22 +146,36 @@ def _existing(parent: Path, names: tuple[str, ...]) -> Path:
     return parent / names[0]
 
 
-def ground_state_dir(defect: str | Path, name: str) -> Path:
-    """<defect>/ZFS_AO (or the legacy ZFS_hyp that exists), ZFS_UO / ZFS_occup, ZFS_full."""
+def ground_state_dir(defect: str | Path, name: str, hse: bool = False) -> Path:
+    """<defect>/ZFS_AO (or the legacy ZFS_hyp that exists), ZFS_UO / ZFS_occup, ZFS_full; with ``hse`` the
+    HSE06 ground state ZFS_AO_HSE, ZFS_UO_HSE, ZFS_FD_HSE."""
     m = method(name)
+    if hse:
+        return Path(defect) / m.hse_ground_state
     return _existing(Path(defect), (m.ground_state, *m.legacy_ground_state))
 
 
-def basis_dir(pert_dir: str | Path, name: str) -> Path:
-    """<order>/pert_<p>/AO (or the legacy all_bands that exists), UO / defect_band_approx, full_decont."""
+def basis_dir(pert_dir: str | Path, name: str, hse: bool = False) -> Path:
+    """<order>/pert_<p>/AO (or the legacy all_bands that exists), UO / defect_band_approx, full_decont; with
+    ``hse`` AO_HSE, UO_HSE, FD_HSE."""
     m = method(name)
+    if hse:
+        return Path(pert_dir) / m.hse_basis
     return _existing(Path(pert_dir), (m.basis, *m.legacy_basis))
 
 
-def convergence_dir(defect: str | Path, name: str) -> Path:
-    """<defect>/convergence_test_AO (or the legacy convergence_test_all that exists), ..."""
+def convergence_dir(defect: str | Path, name: str, hse: bool = False) -> Path:
+    """<defect>/convergence_test_AO (or the legacy convergence_test_all that exists), ...; with ``hse``
+    convergence_test_AO_HSE, convergence_test_UO_HSE, convergence_test_FD_HSE."""
     m = method(name)
+    if hse:
+        return Path(defect) / m.hse_convergence
     return _existing(Path(defect), (m.convergence, *m.legacy_convergence))
+
+
+def is_hse_folder(name: str) -> bool:
+    """Whether a ground-state, basis or convergence folder name is an HSE06 one (the HSE_SUFFIX)."""
+    return str(name).endswith(HSE_SUFFIX)
 
 
 def relax_dir(defect: str | Path) -> Path:
@@ -137,7 +185,7 @@ def relax_dir(defect: str | Path) -> Path:
 
 def is_ground_state_dir(name: str) -> bool:
     """Whether a folder name is a ground-state folder of some method (new or legacy name)."""
-    return any(name in (m.ground_state, *m.legacy_ground_state) for m in METHODS.values())
+    return any(name in (m.ground_state, *m.legacy_ground_state, m.hse_ground_state) for m in METHODS.values())
 
 
 def defect_folder_of(path: str | Path) -> Path | None:
@@ -149,17 +197,17 @@ def defect_folder_of(path: str | Path) -> Path | None:
 
 
 def method_of_folder(name: str) -> str | None:
-    """The method a ground-state, basis or convergence folder name belongs to (new or legacy), else None."""
+    """The method a ground-state, basis or convergence folder name belongs to (new, legacy or HSE06), else None."""
     for m in METHODS.values():
         if name in (m.ground_state, *m.legacy_ground_state, m.basis, *m.legacy_basis,
-                    m.convergence, *m.legacy_convergence):
+                    m.convergence, *m.legacy_convergence, m.hse_ground_state, m.hse_basis, m.hse_convergence):
             return m.key
     return None
 
 
 # substrings that name a method in a path, most specific first (legacy names included)
 _PATH_PATTERNS = (
-    ("full_decont", r"full_decont|zfs_full|test_decont"),
+    ("full_decont", r"full_decont|zfs_full|test_decont|(?<![a-z])fd_hse(?![a-z])"),
     ("UO", r"defect_band_approx|zfs_occup|zfs_uo|test_occup|test_uo|(?<![a-z])uo(?![a-z])"),
     ("AO", r"all_bands|zfs_hyp|zfs_ao|test_all|test_ao|(?<![a-z])ao(?![a-z])"),
 )

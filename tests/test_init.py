@@ -215,7 +215,8 @@ def test_zfs_hse_fits_nbands_to_ncore_1(tmp_path):
     out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
     relax = _relaxed(out)
     assert init_zfs(relax, "all", hse=True) == []
-    incar = (out / "ZFS_AO" / "INCAR").read_text()
+    assert not (out / "ZFS_AO" / "CHGCAR").exists()  # the HSE06 ground state has its own folder
+    incar = (out / "ZFS_AO_HSE" / "INCAR").read_text()
     assert (_tag(incar, "LHFCALC"), _tag(incar, "HFSCREEN"), _tag(incar, "NCORE")) == (".TRUE.", "0.2", "1")
     assert (_tag(incar, "ALGO"), _tag(incar, "PREC"), _tag(incar, "PRECFOCK")) == ("All", "Accurate", "Fast")
     assert _tag(incar, "LDMATRIX") == ".TRUE." and _tag(incar, "NSW") == "0"  # still the ZFS run
@@ -228,7 +229,7 @@ def test_zfs_hse_fits_nbands_to_ncore_1(tmp_path):
 def test_cli_zfs_hse(tmp_path):
     out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
     main(["init", "zfs", str(_relaxed(out)), "--method", "all", "--hse"])
-    assert _tag((out / "ZFS_AO" / "INCAR").read_text(), "LHFCALC") == ".TRUE."
+    assert _tag((out / "ZFS_AO_HSE" / "INCAR").read_text(), "LHFCALC") == ".TRUE."
 
 
 def test_trees_of_an_hse_ground_state_keep_their_wavecar(tmp_path):

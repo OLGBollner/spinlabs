@@ -1,5 +1,6 @@
-"""CLI commands ``spinlabs init tree``, ``init zfs`` and ``init convergence``: set up a new defect
-(spinlabs.vasp.init) and its step-size convergence runs (spinlabs.vasp.mode_selection, spinlabs.vasp.trees)."""
+"""CLI commands ``spinlabs init tree``, ``init zfs``, ``init pert`` and ``init convergence``: set up a new defect
+(spinlabs.vasp.init), its perturbation trees and its step-size convergence runs (spinlabs.vasp.mode_selection,
+spinlabs.vasp.trees). ``--hse`` builds the HSE06 folders, named <...>_HSE (spinlabs.methods.HSE_SUFFIX)."""
 
 import argparse
 
@@ -42,12 +43,68 @@ def build_init_parser(subparsers) -> None:
     zfs.add_argument("--force", action="store_true", help="refill a folder that was already filled")
     zfs.add_argument(
         "--hse", action="store_true",
-        help="HSE06: the hybrid-functional tags in the INCAR (LHFCALC, HFSCREEN = 0.2, AEXX, AGGAX, AGGAC, LASPH, "
-        "ALGO = All, PREC = Accurate, PRECFOCK = Fast, NCORE = 1); the perturbation trees built from the folder "
-        "copy them and keep each run's WAVECAR. Run with a Gamma-only binary, e.g. --vasp-binary .../vasp_gam",
+        help="HSE06: fill ZFS_AO_HSE, ZFS_UO_HSE or ZFS_FD_HSE instead (beside the PBE folder) with the "
+        "hybrid-functional tags in the INCAR (LHFCALC, HFSCREEN = 0.2, AEXX, AGGAX, AGGAC, LASPH, ALGO = All, "
+        "PREC = Accurate, PRECFOCK = Fast, NCORE = 1); the HSE06 trees (init pert/convergence --hse) copy them "
+        "and keep each run's WAVECAR. Run with a Gamma-only binary, e.g. --vasp-binary .../vasp_gam",
     )
     add_verbosity_args(zfs)
     zfs.set_defaults(func=_run_zfs)
+
+    pert = subparsers.add_parser(
+        "pert",
+        help="Create the perturbation trees <order>/pert_<p>/<method>/ (first and second order, or central "
+        "differences) from the defect's ground-state ZFS folders, ready to submit",
+    )
+    pert.add_argument("defect", type=resolve_path, help="defect folder (holds ZFS_AO/, ZFS_UO/ and data/)")
+    pert.add_argument(
+        "--pert", type=float, nargs="+", required=True,
+        help="perturbation step(s); with the default normalized displacement a Cartesian length in Angstrom that "
+        "every mode is moved by (e.g. 0.05)",
+    )
+    pert.add_argument(
+        "--method", choices=CLI_CHOICES, nargs="+", default=None,
+        help="all/AO: trees from ZFS_AO; unpaired/UO: from ZFS_UO; decont: the full spin decontamination "
+        "(basis full_decont from ZFS_AO, plus ZFS_full). Default: all unpaired",
+    )
+    add_displacement_args(pert, default="normalized")
+    pert.add_argument(
+        "--central", action="store_true",
+        help="central differences: first_order trees at +p and -p for each --pert p and no second_order tree "
+        "(package them with 'spinlabs package --central')",
+    )
+    pert.add_argument(
+        "--pair-mode", choices=("diag", "all"), default="diag",
+        help="second-order pairs: diag = only (i, i), all = every pair i <= j (default: diag)",
+    )
+    pert.add_argument(
+        "--conv-modes", type=int, nargs="+", default=None,
+        help="also create the step-size convergence folders for these 1-based modes (spinlabs init convergence "
+        "picks the modes for you)",
+    )
+    pert.add_argument(
+        "--conv-perts", type=float, nargs="+", default=None,
+        help="convergence step sizes, each at -s and +s (default: p/2, p, 2p and 4p for each --pert p)",
+    )
+    pert.add_argument("--conv-array-jobs", type=int, default=5,
+                      help="SLURM array jobs per convergence folder (default: 5)")
+    pert.add_argument("--phonon", type=resolve_path, default=None,
+                      help="phonon data file (default: <defect>/data/phonon_data.npz); the runs use a symmetrized "
+                      "copy in <defect>/data")
+    pert.add_argument("--vasp-binary", type=resolve_path, default=None, help="VASP binary for the job scripts")
+    pert.add_argument("--array-jobs", type=int, default=10, help="SLURM array jobs per tree (default: 10)")
+    pert.add_argument("--max-hours", type=float, default=None,
+                      help="cap on the per-job time limit in hours; the array job count is raised until it fits")
+    pert.add_argument(
+        "--hse", action="store_true",
+        help="HSE06 trees: from ZFS_AO_HSE / ZFS_UO_HSE / ZFS_FD_HSE (spinlabs init zfs --hse) into the bases "
+        "AO_HSE, UO_HSE, FD_HSE (convergence folders convergence_test_<label>_HSE)",
+    )
+    pert.add_argument("--force", action="store_true",
+                      help="rebuild existing trees (asks you to type APPROVE, unless -y)")
+    pert.add_argument("-y", "--yes", action="store_true", help="with --force: rebuild without asking")
+    add_verbosity_args(pert)
+    pert.set_defaults(func=_run_pert, _parser=pert)
 
     conv = subparsers.add_parser(
         "convergence",
@@ -79,6 +136,11 @@ def build_init_parser(subparsers) -> None:
                       help="VASP binary (default: the one the defect's trees name)")
     conv.add_argument("--array-jobs", type=int, default=5, help="SLURM array jobs per convergence folder (default: 5)")
     conv.add_argument("--max-hours", type=float, default=None, help="cap on the per-job time limit in hours")
+    conv.add_argument(
+        "--hse", action="store_true",
+        help="HSE06: from ZFS_AO_HSE / ZFS_UO_HSE / ZFS_FD_HSE (spinlabs init zfs --hse) into "
+        "convergence_test_AO_HSE / _UO_HSE / _FD_HSE",
+    )
     conv.add_argument("--force", action="store_true", help="rebuild existing convergence folders")
     conv.add_argument("-y", "--yes", action="store_true", help="create the runs without asking")
     add_verbosity_args(conv)
@@ -104,6 +166,41 @@ def _run_zfs(args: argparse.Namespace) -> None:
                         force=args.force, hse=args.hse)
     if failures:
         raise SystemExit("error: " + "; ".join(failures))
+
+
+def _run_pert(args: argparse.Namespace) -> None:
+    from spinlabs.vasp import default_phonon
+    from spinlabs.vasp.trees import build_perturbation_tree
+
+    out = args.defect
+    if not out.is_dir():
+        raise SystemExit(f"error: not a folder: {out}")
+    displacement = displacement_from_args(args, args._parser)
+    keys = list(dict.fromkeys(normalize_calc_method(m) for m in (args.method or ["all", "unpaired"])))
+    tree_methods = [k for k in keys if k != "full_decont"]
+    if args.force and not args.yes:
+        try:
+            answer = input("Overwrite existing perturbation folders? Type APPROVE to continue: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != "APPROVE":
+            raise SystemExit("aborted: overwrite not confirmed (pass -y to skip the question)")
+    phonon = args.phonon or default_phonon(out)
+    common = dict(displacement=displacement, conv_modes=args.conv_modes, conv_perts=args.conv_perts,
+                  pair_mode=args.pair_mode, array_jobs=args.array_jobs, conv_array_jobs=args.conv_array_jobs,
+                  max_hours=args.max_hours, vasp_binary=args.vasp_binary, force=args.force, central=args.central,
+                  hse=args.hse)
+    try:
+        failures: list[str] = []
+        if tree_methods:
+            failures += build_perturbation_tree(out, args.pert, phonon, methods=tree_methods, **common)
+        if "full_decont" in keys:
+            failures += build_perturbation_tree(out, args.pert, phonon, decont=True, **common)
+    except (FileNotFoundError, ValueError) as error:
+        raise SystemExit(f"error: {error}")
+    if failures:
+        raise SystemExit(f"error: {len(failures)} problem(s), inspect before launching: " + "; ".join(failures))
+    print("trees ready; submit from each tree folder with its run_perturbation_*.sh")
 
 
 def confirm(question: str) -> bool:
@@ -160,7 +257,7 @@ def _run_convergence(args: argparse.Namespace) -> None:
         raise SystemExit(f"error: {error}")
 
     numbers = [s.mode.number for s in selection]
-    folders = [METHODS[k].convergence for k in keys]
+    folders = [METHODS[k].hse_convergence if args.hse else METHODS[k].convergence for k in keys]
     print(f"{out.name}: {phonon.name}: {spectrum_summary(modes)}")
     print(format_selection(selection))
     print(f"modes:        {' '.join(str(k) for k in numbers)}")
@@ -175,7 +272,7 @@ def _run_convergence(args: argparse.Namespace) -> None:
 
     vasp_binary = args.vasp_binary or defect_vasp_binary(out)
     common = dict(displacement=displacement, array_jobs=args.array_jobs, max_hours=args.max_hours,
-                  vasp_binary=vasp_binary, force=args.force)
+                  vasp_binary=vasp_binary, force=args.force, hse=args.hse)
     try:
         failures: list[str] = []
         if tree_methods:
