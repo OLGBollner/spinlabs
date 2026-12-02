@@ -117,12 +117,30 @@ def test_cli_errors_without_runs():
         cli.main(["table", "t1"])
 
 
+# Placeholder measured D per defect (experimental_data/<defect>/D.json), as an experimental-data folder holds it
+MEASURED_D = {"NV": ("1000", "author_2000"), "V_Si": ("10.0", "author_2001"), "DiV": ("2000", "author_2002")}
+
+
+@pytest.fixture
+def measured_d(tmp_path, monkeypatch):
+    """An experimental_data/ folder with MEASURED_D in a fresh working directory (the default lookup)."""
+    import json
+
+    root = tmp_path / "work"
+    for defect, (d, cite) in MEASURED_D.items():
+        folder = root / "experimental_data" / defect
+        folder.mkdir(parents=True)
+        (folder / "D.json").write_text(json.dumps({"d_mhz": d, "cite": cite}))
+    monkeypatch.chdir(root)
+    return root / "experimental_data"
+
+
 def _d(defect, cell, column, d_mhz):
     return {"defect": defect, "column": column, "cell": cell,
             "d_mhz": d_mhz, "source": f"{defect}_{cell}_{column}"}
 
 
-def test_defect_table_appends_t1_per_cell_with_superscripts():
+def test_defect_table_appends_t1_per_cell_with_superscripts(measured_d):
     from spinlabs.tables import T1Row, merge_rows, render_defect_table
 
     d_rows = [
@@ -139,7 +157,7 @@ def test_defect_table_appends_t1_per_cell_with_superscripts():
     # 4H-SiC block before diamond; letters in order of first appearance.
     assert tex.index("4H-SiC") < tex.index("Diamond")
     assert (
-        r"NV & --- & 2870~\cite{loubser_electron_1978} & $2950^{(b)}$, $2830^{(c)}$ & $3050^{(b)}$ & "
+        r"NV & --- & 1000~\cite{author_2000} & $2950^{(b)}$, $2830^{(c)}$ & $3050^{(b)}$ & "
         r"$8.30^{(b)}$, $7.53^{(c)}$ & $11.7^{(b)}$ & $4120^{(b)}$ & --- \\" in tex
     )
     assert r"ClV & kk & --- & $1440^{(a)}$ & --- &" in tex
@@ -150,15 +168,36 @@ def test_defect_table_appends_t1_per_cell_with_superscripts():
     assert r"\begin{table*}" in tex and r"$T_{1,\text{UO}}$" in tex
 
 
-def test_defect_table_without_t1_is_d_only():
+def test_defect_table_without_t1_is_d_only(measured_d):
     from spinlabs.tables import merge_rows, render_defect_table
 
     tex = render_defect_table(merge_rows([_d("V_Si", "128", "corrected", 3.249)]), include_t1=False)
-    assert r"V$_{\mathrm{Si}}$ & k & 35.0~\cite{ivady_identification_2017} & $3.25^{(a)}$ & --- \\" in tex
+    assert r"V$_{\mathrm{Si}}$ & k & 10.0~\cite{author_2001} & $3.25^{(a)}$ & --- \\" in tex
     assert "T_{1" not in tex
 
 
-def test_defect_table_layout():
+def test_defect_table_reads_the_measured_d_from_a_chosen_folder(tmp_path):
+    import json
+
+    from spinlabs.tables import merge_rows, render_defect_table
+
+    folder = tmp_path / "elsewhere" / "NV"
+    folder.mkdir(parents=True)
+    (folder / "D.json").write_text(json.dumps({"d_mhz": "123.4", "cite": "someone_1999"}))
+    tex = render_defect_table(merge_rows([_d("NV", "64", "corrected", 2832.9)]), include_t1=False,
+                              experiment_root=tmp_path / "elsewhere")
+    assert r"NV & --- & 123.4~\cite{someone_1999} & $2830^{(a)}$ & --- \\" in tex
+
+
+def test_defect_table_without_measured_d_shows_dashes(tmp_path, monkeypatch):
+    from spinlabs.tables import merge_rows, render_defect_table
+
+    monkeypatch.chdir(tmp_path)  # no experimental_data/ here
+    tex = render_defect_table(merge_rows([_d("NV", "64", "corrected", 2832.9)]), include_t1=False)
+    assert r"NV & --- & --- & $2830^{(a)}$ & --- \\" in tex
+
+
+def test_defect_table_layout(measured_d):
     """Caption first, UO before AO, DiV shown as VV, label tab:zfs_d, a single-column table."""
     from spinlabs.tables import merge_rows, render_defect_table
 
@@ -170,12 +209,12 @@ def test_defect_table_layout():
                         r"The superscripts refer to different defect supercells: (a) cell size 128; (b) cell size 512.}")
     assert lines[2] == r"  \centering"
     assert lines[5] == r"    Defect & Configuration & $D_\text{experiment}$ & $D_\text{UO}$ & $D_\text{AO}$ \\"
-    assert r"    VV & kk & 1305~\cite{falk_polytype_2013} & $1500^{(a)}$ & $1780^{(a)}$ \\" in lines
-    assert r"    NV & --- & 2870~\cite{loubser_electron_1978} & $2950^{(b)}$ & --- \\" in lines
+    assert r"    VV & kk & 2000~\cite{author_2002} & $1500^{(a)}$ & $1780^{(a)}$ \\" in lines
+    assert r"    NV & --- & 1000~\cite{author_2000} & $2950^{(b)}$ & --- \\" in lines
     assert lines[-2:] == [r"  \label{tab:zfs_d}", r"\end{table}"]
 
 
-def test_cli_defect_table_reads_t1_from_registry(tmp_path):
+def test_cli_defect_table_reads_t1_from_registry(tmp_path, measured_d):
     conn = registry.ensure_db()
     _add_run(conn, tmp_path, "a", t1_s=1.0, pert=0.025)
     _add_run(conn, tmp_path, "b", t1_s=2.0, pert=0.1)  # newest run wins across pert-scales
@@ -183,10 +222,10 @@ def test_cli_defect_table_reads_t1_from_registry(tmp_path):
 
     cli.main(["table", "defects", "-o", str(out)])
 
-    assert r"NV & --- & 2870~\cite{loubser_electron_1978} & --- & --- & --- & --- & $2000^{(a)}$ & --- \\" in out.read_text()
+    assert r"NV & --- & 1000~\cite{author_2000} & --- & --- & --- & --- & $2000^{(a)}$ & --- \\" in out.read_text()
 
 
-def test_cli_defect_table_shows_spin_3_2_t1(tmp_path):
+def test_cli_defect_table_shows_spin_3_2_t1(tmp_path, measured_d):
     conn = registry.ensure_db()
     _add_run(conn, tmp_path, "p", t1_s=0.04, defect="V_Si", cell=128, init_state="ms_pm1_2")
     _add_run(conn, tmp_path, "o", t1_s=0.02, defect="V_Si", cell=128, init_state="ms_pm3_2")
@@ -194,23 +233,23 @@ def test_cli_defect_table_shows_spin_3_2_t1(tmp_path):
 
     cli.main(["table", "defects", "-o", str(out)])
 
-    assert r"V$_{\mathrm{Si}}$ & k & 35.0~\cite{ivady_identification_2017} & --- & --- & --- & --- & " \
+    assert r"V$_{\mathrm{Si}}$ & k & 10.0~\cite{author_2001} & --- & --- & --- & --- & " \
            r"$40.0^{(a)}$ & $20.0^{(a)}$ \\" in out.read_text()
 
 
-def test_defect_table_shows_spin_3_2_t1_under_pumped_and_other():
+def test_defect_table_shows_spin_3_2_t1_under_pumped_and_other(measured_d):
     from spinlabs.tables import T1Row, merge_rows, render_defect_table
 
     t1_rows = [T1Row("V_Si", 128, "defect_band_approx", None, {"ms_pm1_2": 0.0412, "ms_pm3_2": 0.0205}),
                T1Row("NV", 512, "defect_band_approx", None, {"ms_0": 0.008297, "ms_1": 0.01172})]
     tex = render_defect_table(merge_rows([_d("V_Si", "128", "corrected", 3.249)], t1_rows))
 
-    assert (r"V$_{\mathrm{Si}}$ & k & 35.0~\cite{ivady_identification_2017} & $3.25^{(b)}$ & --- & "
+    assert (r"V$_{\mathrm{Si}}$ & k & 10.0~\cite{author_2001} & $3.25^{(b)}$ & --- & "
             r"$41.2^{(b)}$ & $20.5^{(b)}$ & --- & --- \\" in tex)
     assert r"$m_s=\pm 1/2$ for $S=3/2$" in tex and r"$m_s=\pm 3/2$ for $S=3/2$" in tex
 
 
-def test_defect_table_other_shows_both_s1_states_only_when_they_differ():
+def test_defect_table_other_shows_both_s1_states_only_when_they_differ(measured_d):
     from spinlabs.tables import T1Row, merge_rows, render_defect_table
 
     t1_rows = [T1Row("NV", 512, "all_bands", None, {"ms_1": 0.01172, "ms_0": 0.008297, "ms_-1": 0.0135}),
@@ -219,7 +258,7 @@ def test_defect_table_other_shows_both_s1_states_only_when_they_differ():
     tex = render_defect_table(merge_rows([], t1_rows))
 
     assert r"& $8.30^{(b)}$, $7.53^{(c)}$ & $11.7 / 13.5^{(b)}$, $10.0^{(c)}$ \\" in tex
-    assert r"VV & kk & 1305~\cite{falk_polytype_2013} & --- & --- & --- & --- & --- & $2.00^{(a)}$ \\" in tex  # only ms_-1 solved
+    assert r"VV & kk & 2000~\cite{author_2002} & --- & --- & --- & --- & --- & $2.00^{(a)}$ \\" in tex  # only ms_-1 solved
 
 
 def test_defect_table_warns_for_a_spin_without_a_state_mapping(caplog):

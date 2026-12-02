@@ -33,7 +33,7 @@ from spinlabs.models import PhononSpectrum, SpinPhononCouplingData
 from spinlabs.relaxation_dynamics import init_populations
 from spinlabs.spin import direction_key, spin_projections
 from spinlabs.transition_rate import TransitionRate
-from spinlabs.utils import MathUtils, resolve_path
+from spinlabs.utils import MathUtils
 
 # Channel -> (first-order key, second-order key) of a coupling file; the names of convergence_channels
 CHANNELS = ("d0", "d1", "d2")
@@ -307,9 +307,7 @@ def package_digest(path: Path) -> str:
 
 # ---------------------------------------------------------------------------------------------------- experiment
 
-EXPERIMENT_DIRNAME = "experimental_data"  # <root>/experimental_data/<defect>/*.csv (spinlabs.experimental)
-# Series a new comparison leaves unticked: Jarmola et al. (2012) S2, shown only on request
-EXPERIMENT_OFF_BY_DEFAULT = ("NV/Jarmola_2012/S2",)
+# <root>/experimental_data/<defect>/*.csv: spinlabs.experimental
 
 
 @dataclass(frozen=True)
@@ -317,7 +315,7 @@ class ExperimentSeries:
     """One digitized experimental series of a defect, in K and Hz (rates) or s (T1)."""
 
     defect: str
-    source: str  # the CSV's file name, e.g. Jarmola_2012
+    source: str  # the CSV's file name, e.g. Author_2000
     label: str  # the series name in the CSV, e.g. S8, omega
     kind: str  # "relaxation" (T1 or 1/T1 of a polarized state), "omega" (0 <-> +-1) or "gamma" (+1 <-> -1)
     citation: str
@@ -338,15 +336,9 @@ def experiment_folder(defect: str, near: Path | None = None, root: str | Path | 
     """``experimental_data/<defect>`` in the working directory or a parent of ``near`` (the package: the data
     tree lives next to it in the repository). ``root``: an experimental-data folder chosen instead (holding one
     ``<defect>/`` folder per defect); only that one is looked in."""
-    if root is not None:
-        folder = resolve_path(root) / defect
-        return folder if folder.is_dir() else None
-    roots = [Path.cwd()] + (list(Path(near).resolve().parents) if near is not None else [])
-    for root in roots:
-        folder = root / EXPERIMENT_DIRNAME / defect
-        if folder.is_dir():
-            return folder
-    return None
+    from spinlabs.experimental import find_experiment_folder
+
+    return find_experiment_folder(defect, near=near, root=root)
 
 
 def experimental_series(defect: str, near: Path | None = None, root: str | Path | None = None) -> list[ExperimentSeries]:

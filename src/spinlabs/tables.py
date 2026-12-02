@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from spinlabs.experimental import find_experiment_folder, read_measured_d
 from spinlabs.models import normalize_calc_method
 from spinlabs.logging_utils import get_logger
 from spinlabs.registry import find_runs, more_complete
@@ -266,19 +267,17 @@ OPTIONAL_COLUMNS = ("decontaminated",)  # in the defect table when some defect h
 # full spin decontamination
 COLUMN_NAMES = {"corrected": "UO", "contaminated": "AO", "decontaminated": "FD"}
 
-# What the defect table fills in by hand per defect: the name it shows, the configuration (lattice sites),
-# and the measured D (MHz, as printed) with its BibTeX key. Defects missing here show their own name and ---.
-# "spin" (S) picks the states behind the generic T1 columns (T1_STATE_ROLES); a defect without one gets its
-# spin from the names of its T1 states.
+# What the defect table shows per defect besides the computed values: the name and the configuration (lattice
+# sites). Defects missing here show their own name and ---. "spin" (S) picks the states behind the generic T1
+# columns (T1_STATE_ROLES); a defect without one gets its spin from the names of its T1 states. The measured D
+# and its citation are experimental data: they come from experimental_data/<defect>/D.json
+# (spinlabs.experimental.read_measured_d), and a defect without one shows ---.
 DEFECT_INFO = {
-    "ClV": {"name": "ClV", "configuration": "kk", "d_experiment": None, "cite": None, "spin": 1.0},
-    "DiV": {"name": "VV", "configuration": "kk", "d_experiment": "1305", "cite": "falk_polytype_2013", "spin": 1.0},
-    "V_Si": {"name": "V$_{\\mathrm{Si}}$", "configuration": "k", "d_experiment": "35.0",
-             "cite": "ivady_identification_2017", "spin": 1.5},
-    "NV": {"name": "NV", "configuration": "---", "d_experiment": "2870", "cite": "loubser_electron_1978",
-           "spin": 1.0},
-    "OV": {"name": "OV", "configuration": "hh", "d_experiment": "1365", "cite": "yan_room-temperature_2020",
-           "spin": 1.0},  # O_C V_Si, 4H-SiC
+    "ClV": {"name": "ClV", "configuration": "kk", "spin": 1.0},
+    "DiV": {"name": "VV", "configuration": "kk", "spin": 1.0},
+    "V_Si": {"name": "V$_{\\mathrm{Si}}$", "configuration": "k", "spin": 1.5},
+    "NV": {"name": "NV", "configuration": "---", "spin": 1.0},
+    "OV": {"name": "OV", "configuration": "hh", "spin": 1.0},  # O_C V_Si, 4H-SiC
 }
 
 # Spin -> initial states (spinlabs.relaxation_dynamics.init_populations names) behind the defect table's
@@ -572,13 +571,16 @@ def render_defect_table(
     temperature: float = 300.0,
     include_t1: bool = True,
     label: str = "tab:zfs_d",
+    experiment_root: str | Path | None = None,
 ) -> str:
     """LaTeX table of D (MHz) and, optionally, T1 (ms) from the pumped and the other initial state.
 
     One row per defect; the values of the different supercells
     are comma-separated with a superscript letter per cell, explained in the
     caption. Rows are grouped under base-crystal headers (4H-SiC, Diamond); the
-    configuration and the measured D with its citation come from DEFECT_INFO.
+    configuration comes from DEFECT_INFO, the measured D with its citation from the defect's
+    experimental_data/<defect>/D.json (spinlabs.experimental): in ``experiment_root`` when given, else in the
+    working directory's experimental_data/ (--- without one).
     The methods are named UO (unpaired orbitals) and AO (all orbitals), FD for the full decontamination. The T1
     columns are spin-independent: :data:`T1_STATE_ROLES` names each spin's
     pumped and other states, and the caption spells them out.
@@ -684,9 +686,11 @@ def render_defect_table(
             last_base = base
         cells = grouped[defect]
         info = DEFECT_INFO.get(defect, {})
-        experiment = info.get("d_experiment") or "---"
-        if info.get("d_experiment") and info.get("cite"):
-            experiment += rf"~\cite{{{info['cite']}}}"
+        folder = find_experiment_folder(defect, root=experiment_root)
+        measured = read_measured_d(folder) if folder is not None else None
+        experiment = measured["d_mhz"] if measured else "---"
+        if measured and measured["cite"]:
+            experiment += rf"~\cite{{{measured['cite']}}}"
         values = [info.get("name") or tex_defect(defect), info.get("configuration") or "---", experiment]
         values += [joined([(e["d"][c], e["cell"]) for e in cells]) for c in columns]
         roles = T1_STATE_ROLES.get(spins.get(defect), {})

@@ -31,7 +31,6 @@ from spinlabs.gui.production import (
     ProductionSession,
     Settings,
     package_for_path,
-    EXPERIMENT_OFF_BY_DEFAULT,
     experiment_rates,
     experiment_t1,
     experimental_series,
@@ -83,7 +82,7 @@ class ComparisonTab(ttk.Frame):
         self.ratio = False
         self.map_key: str | None = None  # the package the 2D map shows (by key: removals and moves keep it)
         self.show_experiment = True
-        self.experiment_off: set[str] = set(EXPERIMENT_OFF_BY_DEFAULT)  # series (ExperimentSeries.key) left out
+        self.experiment_off: set[str] = set()  # series (ExperimentSeries.key) unticked by the user: all start ticked
         self._experiment_cache: dict[str, list] = {}  # defect -> its experimental series
         self._experiment_errors: dict[str, str] = {}
         self.experiment_open: set[str] = set()  # defects whose experiment dropdown is open

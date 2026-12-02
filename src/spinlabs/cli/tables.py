@@ -55,6 +55,11 @@ def build_table_parser(subparsers: argparse._SubParsersAction) -> None:  # noqa:
     _add_run_filter_args(defects)
     defects.add_argument("--no-t1", action="store_true", help="Leave out the T1 columns (D only)")
     defects.add_argument("--label", default="tab:zfs_d", help="LaTeX \\label (default: tab:zfs_d)")
+    defects.add_argument(
+        "--experiment-dir", type=resolve_path, default=None,
+        help="Experimental-data folder holding <defect>/D.json with the measured D per defect "
+        "(default: experimental_data/ in the working directory; --- where there is none)",
+    )
     _add_output_args(defects)
     defects.set_defaults(func=_run_defects)
 
@@ -134,7 +139,8 @@ def _run_defects(args: argparse.Namespace) -> None:
     merged = merge_rows(d_rows, t1_rows)
     if not merged:
         raise SystemExit("error: no ZFS or T1 data found")
-    _write(args, render_defect_table(merged, args.temperature, include_t1=not args.no_t1, label=args.label))
+    _write(args, render_defect_table(merged, args.temperature, include_t1=not args.no_t1, label=args.label,
+                                     experiment_root=args.experiment_dir))
 
 
 def _latest_package_per_method(conn, args: argparse.Namespace) -> list[Path]:
