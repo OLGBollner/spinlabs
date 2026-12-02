@@ -70,9 +70,9 @@ def arrow(ax, p, q, color, ls="-", lw=0.9, z=3):
 
 
 def draw(plt, d_sign):
-    fig, ax = plt.subplots(figsize=(C.SINGLE, 3.2))
+    fig, ax = plt.subplots(figsize=(C.SINGLE, 2.75))  # the y range below, at the former 3.2 in per 0.98
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 0.98)
+    ax.set_ylim(0, 0.84)
     ax.axis("off")
     y_hi, y_lo = 0.70, 0.22
     upper, lower = ((0.5, -0.5), (1.5, -1.5)) if d_sign < 0 else ((1.5, -1.5), (0.5, -0.5))
@@ -98,8 +98,11 @@ def draw(plt, d_sign):
         (x, yt), (_, yb) = end(top, True), end(bot, False)
         dx = -0.035 if x < 0.5 else 0.035
         arrow(ax, (x + dx, yb), (x + dx, yt), COL["dm1"])
-        ax.text(x + dx + (-0.018 if dx < 0 else 0.018), (yt + yb) / 2, r"$6\times$", color="k", fontsize=C.FONT - 1.5,
-                ha="right" if dx < 0 else "left", va="center")
+        xt = x + dx + (-0.018 if dx < 0 else 0.018)
+        ax.text(xt, (yt + yb) / 2 + 0.01, r"$V_{\Delta 1}$", color=COL["dm1"], fontsize=C.FONT - 1,
+                ha="right" if dx < 0 else "left", va="bottom")
+        ax.text(xt, (yt + yb) / 2 - 0.01, r"$6\times$", color="k", fontsize=C.FONT - 1.5,
+                ha="right" if dx < 0 else "left", va="top")
     # dm = 2: +3/2 <-> -1/2 and -3/2 <-> +1/2 (diagonals)
     for a, b in ((1.5, -0.5), (-1.5, 0.5)):
         top, bot = (a, b) if at_top(a) else (b, a)
@@ -109,13 +112,12 @@ def draw(plt, d_sign):
         arrow(ax, (xb, yb), (xt, yt), COL["dm2"])
     ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 + 0.09, r"$3\times$", color="k", fontsize=C.FONT - 1.5, ha="center",
             va="center")
-    # forbidden: Kramers partners within each doublet (horizontal, gray dashed, crossed)
-    why = {1.0: "Kramers partners", 3.0: "Kramers partners;\n" + r"$\Delta m_s=3$ > rank of the ZFS"}
-    for y, top in ((y_hi, upper), (y_lo, lower)):
+    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 - 0.09, r"$V_{\Delta 2}$", color=COL["dm2"], fontsize=C.FONT - 1,
+            ha="center", va="center")
+    # forbidden: within each doublet (horizontal, gray dashed, crossed)
+    for y in (y_hi, y_lo):
         xa, xb = xl + w / 2 + 0.012, xr - w / 2 - 0.012
         yy = y + (0.06 if y == y_hi else -0.06)
-        ax.text((xa + xb) / 2, yy + (0.035 if y == y_hi else -0.035), why[2 * abs(top[0])], ha="center",
-                va="bottom" if y == y_hi else "top", fontsize=C.FONT - 3, color=C.COLORS["ref"], linespacing=1.0)
         arrow(ax, (xa, yy), (xb, yy), COL["forbidden"], ls=(0, (3, 2)), lw=0.9)
         ax.text((xa + xb) / 2, yy, r"$\times$", color="#c92a2a", ha="center", va="center", fontsize=C.FONT + 2,
                 fontweight="bold", zorder=5)
@@ -123,8 +125,7 @@ def draw(plt, d_sign):
     for y in (y_hi, y_lo):
         x = xr + w / 2 + 0.06
         arrow(ax, (x, y - 0.045), (x, y + 0.045), COL["A1"], lw=1.0)
-        ax.text(x + 0.02, y, "energy\nmodulation\n(no transition)", fontsize=C.FONT - 2.5, ha="left", va="center",
-                linespacing=1.05)
+        ax.text(x + 0.02, y, r"$V_{\Delta 0}$ ($A_1$)", color=COL["A1"], fontsize=C.FONT - 2, ha="left", va="center")
     # 2|D| bracket
     xb = 0.12
     ax.annotate("", (xb, y_lo), (xb, y_hi), arrowprops=dict(arrowstyle="<->", lw=0.6, color=C.COLORS["ref"],
@@ -134,19 +135,12 @@ def draw(plt, d_sign):
     ax.text(xb - 0.02, (y_hi + y_lo) / 2, r"$2|D|$", ha="right", va="center", fontsize=C.FONT - 1)
     # optically pumped doublet
     yp = y_hi if 0.5 in upper else y_lo
-    # above the upper doublet's note, or (D > 0: the pumped doublet lower) between the lower note and the legend
+    # above the upper doublet's forbidden arrow, or (D > 0: the pumped doublet lower) below the lower one
     ax.text(0.5 * (xl + xr), yp + (0.19 if yp == y_hi else -0.145), r"optically pumped ($\pm\frac{1}{2}$)",
             ha="center", va="center", fontsize=C.FONT - 2.5, style="italic", color=C.COLORS["ref"])
-    # legend
-    from matplotlib.lines import Line2D
-    handles = [Line2D([], [], color=COL["dm1"], lw=1.4, label=r"$V_{\Delta 1}$ ($\Delta m_s=\pm1$): $F_{x'},F_{y'}$, tilting $E$"),
-               Line2D([], [], color=COL["dm2"], lw=1.4, label=r"$V_{\Delta 2}$ ($\Delta m_s=\pm2$): $F_x,F_y$, in-plane $E$"),
-               Line2D([], [], color=COL["A1"], lw=1.4, label=r"$V_{\Delta 0}$: $F_z$, $A_1$ modes"),
-               Line2D([], [], color=COL["forbidden"], lw=0.9, ls=(0, (3, 2)), label="forbidden")]
+    # no legend: each channel is labelled at its arrows (V_D1 vertical, V_D2 diagonal, V_D0 energy modulation)
     ax.text(0.5, 0.035, r"$n\times$: $|\langle m'|F|m\rangle|^2$ relative to the spin-1 transition",
             ha="center", va="center", fontsize=C.FONT - 2.5)
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.01), ncol=2, fontsize=C.FONT - 2.5,
-              handlelength=1.6, columnspacing=1.0, labelspacing=0.3, frameon=False)
     return fig
 
 
