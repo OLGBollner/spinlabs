@@ -125,10 +125,7 @@ def draw(plt, d_sign):
     for y in (y_hi, y_lo):
         x = xr + w / 2 + 0.06
         arrow(ax, (x, y - 0.045), (x, y + 0.045), COL["A1"], lw=1.0)
-        ax.text(x + 0.02, y + 0.012, r"$V_{\Delta 0}$ ($A_1$)", color=COL["A1"], fontsize=C.FONT - 2, ha="left",
-                va="bottom")
-        ax.text(x + 0.02, y + 0.006, "energy\nmodulation\n(no transition)", fontsize=C.FONT - 2.5, ha="left",
-                va="top", linespacing=1.05)
+        ax.text(x + 0.02, y, r"$V_{\Delta 0}$ ($A_1$)", color=COL["A1"], fontsize=C.FONT - 2, ha="left", va="center")
     # 2|D| bracket
     xb = 0.12
     ax.annotate("", (xb, y_lo), (xb, y_hi), arrowprops=dict(arrowstyle="<->", lw=0.6, color=C.COLORS["ref"],
