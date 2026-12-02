@@ -118,7 +118,7 @@ def build_run_parser(parser: argparse.ArgumentParser) -> None:
         "couplings are the zero-field ones and level mixing (transverse fields, anticrossings) is not included",
     )
     # The coupling and rate defaults (sigma above too) are the production settings of the paper figures
-    # (scripts/paper/config.py); each has a flag to turn it off. The coupling and sigma-scan stages share them.
+    # (paper/config.py of the paper repository); each has a flag to turn it off. The coupling and sigma-scan stages share them.
     add_rate_args(opt, raman_note="The rates files hold every process either way")
     add_coupling_args(opt)
     add_verbosity_args(opt)

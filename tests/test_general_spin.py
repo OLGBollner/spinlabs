@@ -356,7 +356,7 @@ def test_spin_one_regression_synthetic(tmp_path):
                     ("first_order", "second_order", "two_phonon"), prepare, 3.5, groups)
 
 
-# Production packages of scripts/paper/config.py (sigma 3.5 meV, Debye direct, zero-gap pairs excluded, computed
+# Production packages of the paper (paper/config.py of the paper repository) (sigma 3.5 meV, Debye direct, zero-gap pairs excluded, computed
 # pairs plus the geometric-mean fill, inconsistent second-order entries excluded, direct + two-phonon)
 DATA = Path(__file__).resolve().parents[1] / "data"
 PRODUCTION = {

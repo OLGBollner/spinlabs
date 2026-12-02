@@ -1,6 +1,6 @@
 """The coupling and rate flags shared by ``spinlabs run`` and its stages (``coupling``, ``sigma-scan``).
 
-Their defaults are the production settings of the paper figures (scripts/paper/config.py and the
+Their defaults are the production settings of the paper figures (paper/config.py of the paper repository and the
 PRODUCTION_* constants of spinlabs.pipeline); each has a flag that turns it off. Defining them once
 here keeps the stages computing what ``spinlabs run`` computes.
 """

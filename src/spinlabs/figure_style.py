@@ -1,6 +1,6 @@
 """The paper's figure style: fonts, line widths, column widths and panel letters.
 
-One place for the style of the paper figures (scripts/paper, through its config) and of the figures the GUI
+One place for the style of the paper figures (paper/ in the paper repository, through its config) and of the figures the GUI
 exports in paper style, so the two cannot drift apart.
 """
 
