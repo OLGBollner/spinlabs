@@ -99,7 +99,7 @@ def draw(plt, d_sign):
         dx = -0.035 if x < 0.5 else 0.035
         arrow(ax, (x + dx, yb), (x + dx, yt), COL["dm1"])
         xt = x + dx + (-0.018 if dx < 0 else 0.018)
-        ax.text(xt, (yt + yb) / 2, r"$6\times V_{\Delta 1}$", color=COL["dm1"], fontsize=C.FONT - 1,
+        ax.text(xt, (yt + yb) / 2, r"$6|V_{\Delta 1}|^2$", color=COL["dm1"], fontsize=C.FONT - 1,
                 ha="right" if dx < 0 else "left", va="center")
     # dm = 2: +3/2 <-> -1/2 and -3/2 <-> +1/2 (diagonals)
     for a, b in ((1.5, -0.5), (-1.5, 0.5)):
@@ -108,7 +108,7 @@ def draw(plt, d_sign):
         xt += 0.02 if xt < 0.5 else -0.02
         xb += 0.02 if xb < 0.5 else -0.02
         arrow(ax, (xb, yb), (xt, yt), COL["dm2"])
-    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 + 0.12, r"$3\times V_{\Delta 2}$", color=COL["dm2"],
+    ax.text(0.5 * (xl + xr), (y_hi + y_lo) / 2 + 0.12, r"$3|V_{\Delta 2}|^2$", color=COL["dm2"],
             fontsize=C.FONT - 1, ha="center", va="center")
     # forbidden: within each doublet (horizontal, gray dashed, crossed)
     for y in (y_hi, y_lo):
