@@ -195,6 +195,66 @@ def test_noise_free_central_data_is_unchanged_by_the_projection(manager):
     assert np.isclose(V0pm[1, 1], _couplings(2.0 * C * MHZ / Q**2)[2], rtol=1e-9)
 
 
+# -- computed off-diagonal pairs: the s_i s_j parity part ----------------------------------------------------
+
+_R120 = np.array([[-0.5, -np.sqrt(3) / 2, 0.0], [np.sqrt(3) / 2, -0.5, 0.0], [0.0, 0.0, 1.0]])
+MIRROR_2 = _R120 @ MIRROR @ _R120.T  # the next sigma_v, 120 degrees on
+MIRROR_3 = _R120.T @ MIRROR @ _R120
+EVEN = _sym([[0.3, 0.0, 0.5], [0.0, -0.2, 0.0], [0.0, 0.0, 0.1]])  # MHz, M-symmetric under MIRROR
+ODD = _sym([[0.0, 0.7, 0.0], [0.0, 0.0, 0.4], [0.0, 0.0, 0.0]])  # MHz, M-antisymmetric under MIRROR
+assert np.allclose(MIRROR @ EVEN @ MIRROR, EVEN) and np.allclose(MIRROR @ ODD @ MIRROR, -ODD)
+
+
+@pytest.fixture
+def pair_manager(manager):
+    # overlaps with (MIRROR, MIRROR_2, MIRROR_3): A1 modes +1 everywhere, Ex odd and Ey even under MIRROR
+    s = np.array([[1.0, 1.0, 1.0], [-1.0, 0.5, 0.5], [1.0, -0.5, -0.5], [1.0, 1.0, 1.0]])
+    manager._mirror_overlap = ([MIRROR, MIRROR_2, MIRROR_3], s)
+    manager.mirror_projection = True
+    return manager
+
+
+def _pair_entry(i, j, syms, x_mhz, d1):
+    """The (i, j) pair run D(Q_i + Q_j) whose second derivative is x / Q^2 beyond the single-mode changes."""
+    return {"tensor": D0 + Q * d1[i] + Q * d1[j] + x_mhz * MHZ, "pert": (Q, Q), "symmetry": syms, "ipr": (0.5, 0.5)}
+
+
+def test_odd_x_even_pair_keeps_its_odd_part(pair_manager):
+    d1 = _first_order(modes=(1, 3))
+    entries = {(1, 3): _pair_entry(1, 3, ("Ex", "A1"), ODD + EVEN, d1)}  # s_1 s_3 = -1: EVEN is forbidden
+    pair_manager.mirror_projection = False
+    d2, *_ = _run(pair_manager, entries, d1)
+    assert np.allclose(d2[1, 3], (ODD + EVEN) * MHZ / Q**2) and pair_manager.mirror_projected_pairs == []
+    pair_manager.mirror_projection = True
+    d2, *_ = _run(pair_manager, entries, d1)
+    assert pair_manager.mirror_projected_pairs == [(1, 3)]
+    assert np.allclose(d2[1, 3], ODD * MHZ / Q**2) and np.allclose(d2[3, 1], d2[1, 3])
+
+
+def test_even_x_even_pair_keeps_its_even_part(pair_manager):
+    d1 = _first_order(modes=(2, 3))
+    d2, *_ = _run(pair_manager, {(2, 3): _pair_entry(2, 3, ("Ey", "A1"), EVEN + ODD, d1)}, d1)
+    assert pair_manager.mirror_projected_pairs == [(2, 3)]
+    assert np.allclose(d2[2, 3], EVEN * MHZ / Q**2)
+
+
+def test_pair_uses_the_mirror_both_modes_share(pair_manager):
+    # mode 2 aligned with MIRROR_2 only; the A1 mode is +1 under every mirror, so MIRROR_2 decides
+    pair_manager._mirror_overlap[1][2] = [0.5, 1.0, -0.5]
+    even2 = 0.5 * (EVEN + ODD + MIRROR_2 @ (EVEN + ODD) @ MIRROR_2.T)
+    d1 = _first_order(modes=(2, 3))
+    d2, *_ = _run(pair_manager, {(2, 3): _pair_entry(2, 3, ("Ey", "A1"), EVEN + ODD, d1)}, d1)
+    assert np.allclose(d2[2, 3], even2 * MHZ / Q**2)
+
+
+def test_pair_with_a_mode_not_aligned_is_left_alone(pair_manager):
+    pair_manager._mirror_overlap[1][2] = [0.95, -0.5, -0.5]  # below MIRROR_MIN_OVERLAP_PAIR
+    d1 = _first_order(modes=(2, 3))
+    d2, *_ = _run(pair_manager, {(2, 3): _pair_entry(2, 3, ("Ey", "A1"), EVEN + ODD, d1)}, d1)
+    assert pair_manager.mirror_projected_pairs == []
+    assert np.allclose(d2[2, 3], (EVEN + ODD) * MHZ / Q**2)
+
+
 def test_non_c3v_structure_skips_the_projection_with_a_warning(manager, caplog):
     # The fixture's labels imply C3v (manager.point_group == "3m"), but its structure (atoms at the
     # origin) has no detectable C3v: the mirrors must come from the structure, so nothing is projected.

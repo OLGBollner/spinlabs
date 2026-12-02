@@ -510,6 +510,33 @@ def mirror_parities(spectrum) -> dict[int, tuple[np.ndarray, float]]:
     return out
 
 
+def mirror_overlaps(spectrum) -> tuple[np.ndarray, np.ndarray]:
+    """Overlaps of every mode with its image under each of the three C3v mirrors, and under C3.
+
+    Returns (s, c3): s[m, k] = <e_m|sigma_k e_m> / <e_m|e_m> for sigma_v1, sigma_v2, sigma_v3 of the
+    defect frame (frame_operations order), and c3[m] = <e_m|C3 e_m> / <e_m|e_m>. A pure A1 mode has
+    s = (1, 1, 1), A2 (-1, -1, -1); an E vector at angle t inside its pair has s_k = cos(2t - 4 pi k / 3)
+    up to the labelling of the planes, so sum_k s_k = 0 and sum_k s_k^2 = 3/2. Over the irrep weights
+    (w_A1 + w_A2 + w_E = 1): mean(s) = w_A1 - w_A2 and c3 = w_A1 + w_A2 - w_E / 2 (irrep_weights).
+    """
+    ops = defect_frame_operations(spectrum)
+    chars = np.real(_mode_characters(spectrum, ops))
+    eigs = np.asarray(spectrum.eigenvectors)
+    norms = np.sum(np.abs(eigs.reshape(eigs.shape[0], -1)) ** 2, axis=1)
+    norms = np.where(norms == 0, np.nan, norms)
+    mirrors = [k for k, R in enumerate(ops) if np.linalg.det(R) < 0]
+    return chars[:, mirrors] / norms[:, None], chars[:, 1] / norms
+
+
+def irrep_weights(s: np.ndarray, c3: np.ndarray) -> np.ndarray:
+    """C3v irrep weights (w_A1, w_A2, w_E) per mode from mirror_overlaps: (n_modes, 3), rows sum to 1."""
+    s = np.atleast_2d(s)
+    mean = s.mean(axis=1)
+    w_e = 2.0 * (1.0 - c3) / 3.0
+    w_a = 1.0 - w_e
+    return np.stack([(w_a + mean) / 2.0, (w_a - mean) / 2.0, w_e], axis=1)
+
+
 def _mode_characters(spectrum, operations: list[np.ndarray]) -> np.ndarray:
     """chi_m(R) = <psi_m | R psi_m> for each mode m and operation R.
 

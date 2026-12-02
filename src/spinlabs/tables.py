@@ -277,6 +277,8 @@ DEFECT_INFO = {
              "cite": "ivady_identification_2017", "spin": 1.5},
     "NV": {"name": "NV", "configuration": "---", "d_experiment": "2870", "cite": "loubser_electron_1978",
            "spin": 1.0},
+    "OV": {"name": "OV", "configuration": "hh", "d_experiment": "1365", "cite": "yan_room-temperature_2020",
+           "spin": 1.0},  # O_C V_Si, 4H-SiC
 }
 
 # Spin -> initial states (spinlabs.relaxation_dynamics.init_populations names) behind the defect table's
