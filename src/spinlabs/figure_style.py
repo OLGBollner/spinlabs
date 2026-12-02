@@ -1,7 +1,7 @@
-"""The paper's figure style: fonts, line widths, column widths and panel letters.
+"""The publication figure style ("paper style"): fonts, line widths, column widths and panel letters.
 
-One place for the style of the paper figures (paper/ in the paper repository, through its config) and of the figures the GUI
-exports in paper style, so the two cannot drift apart.
+One place for the style of figures made with it and of the figures the GUI exports in paper style, so the
+two cannot drift apart.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ PAPER_RC = {
 
 
 def apply_paper_style() -> None:
-    """Set the paper style for the rest of the process (the paper scripts)."""
+    """Set the paper style for the rest of the process (scripts that only make styled figures)."""
     matplotlib.rcParams.update(PAPER_RC)
 
 
@@ -62,7 +62,7 @@ LEGEND_INSIDE_MAX = 4  # entries a one-column panel's legend may have inside the
 
 
 def to_paper_layout(fig, *, letters: bool = True) -> None:
-    """Size a figure built under :func:`paper_style` as the paper's: one journal column for a single column
+    """Size a figure built under :func:`paper_style` for a journal: one journal column for a single column
     of panels (at least SINGLE_MIN_ASPECT tall, a long legend moved below the axes), two for more, its
     aspect ratio kept; (a), (b), ... on the panels when there are several."""
     axes = panels(fig)

@@ -672,7 +672,7 @@ class ConvergenceApp:
         self.filter_displacement = tk.StringVar(value="All")
         self.latest_only = tk.BooleanVar(value=True)
         self.filter_kind = tk.StringVar(value="All")
-        self.paper_figures = tk.BooleanVar(value=self.state.paper_figures)  # Save figure: the paper's style  # Data tab: All, Convergence or Production (DATA_KINDS)
+        self.paper_figures = tk.BooleanVar(value=self.state.paper_figures)  # Save figure: the paper style  # Data tab: All, Convergence or Production (DATA_KINDS)
         self.forward_var = tk.BooleanVar(value=True)
         self.central_var = tk.BooleanVar(value=False)
         self.display_var = tk.StringVar(value="Norm")
@@ -756,7 +756,7 @@ class ConvergenceApp:
         save_button.configure(menu=save_menu)
         self._save_menu = save_menu
         save_button.pack(side=tk.LEFT, padx=(0, 2))
-        self._tip(save_button, "Save the current view as a PNG, SVG or PDF figure: in the paper figures' style "
+        self._tip(save_button, "Save the current view as a PNG, SVG or PDF figure: in the paper style "
                                "(fonts, line widths, journal column width, panel letters) by default, or in the "
                                "CLI's style with Paper style unticked.")
         csv_button = ttk.Button(bar, text="Export CSV", command=self.export_csv)
@@ -1916,7 +1916,7 @@ class ConvergenceApp:
 
     def save_figure(self, fmt: str = "png") -> None:
         """Write the figure rebuilt for a file (not the stretched on-screen one) in the chosen format: in the
-        paper figures' style (spinlabs.figure_style) unless Paper style is off, then the CLI's."""
+        paper style (spinlabs.figure_style) unless Paper style is off, then the CLI's."""
         tab = self.active_tab
         if tab is None:
             return

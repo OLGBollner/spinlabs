@@ -262,7 +262,7 @@ METHOD_COLUMN = {
 }
 COLUMNS = ("corrected", "contaminated")  # always in the defect table
 OPTIONAL_COLUMNS = ("decontaminated",)  # in the defect table when some defect has a value for it
-# The paper's names of the methods: unpaired orbitals (defect-band approximation), all orbitals, and the
+# Display names of the methods: unpaired orbitals (defect-band approximation), all orbitals, and the
 # full spin decontamination
 COLUMN_NAMES = {"corrected": "UO", "contaminated": "AO", "decontaminated": "FD"}
 

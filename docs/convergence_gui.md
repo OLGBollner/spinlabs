@@ -236,7 +236,7 @@ sizes and methods in one graph, one colour per entry.
   for the lowest |m_s| only) and T1 of the chosen initial state solved from
   each source's Ω and γ (`t1_from_rates`). The *Experiment* box has a master
   toggle and one checkbox per series (its marker shown); Jarmola et al.
-  (2012) S2 starts unticked, as in the paper figures. With one defect the
+  (2012) S2 starts unticked. With one defect the
   points are dark grey; with several each defect's points take the colour
   of its first entry. The choice is saved with the comparison, and Details
   lists every series with its range.

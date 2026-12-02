@@ -874,7 +874,7 @@ class ComparisonTab(ttk.Frame):
 
     def canonical_figure(self, paper: bool = False) -> Figure:
         """The current view rebuilt for a file: Matplotlib's defaults (the CLI's look), or with ``paper`` the
-        paper figures' style and width (spinlabs.figure_style)."""
+        paper style and width (spinlabs.figure_style)."""
         if paper:
             with paper_style():
                 figure = self._figure(self.nested.index("current"), canonical=True)

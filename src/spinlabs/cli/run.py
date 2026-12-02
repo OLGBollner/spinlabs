@@ -117,8 +117,8 @@ def build_run_parser(parser: argparse.ArgumentParser) -> None:
         "g mu_B B m_s, which splits +1 and -1 and opens a +1 <-> -1 direct rate; an estimate only: the "
         "couplings are the zero-field ones and level mixing (transverse fields, anticrossings) is not included",
     )
-    # The coupling and rate defaults (sigma above too) are the production settings of the paper figures
-    # (paper/config.py of the paper repository); each has a flag to turn it off. The coupling and sigma-scan stages share them.
+    # The coupling and rate defaults (sigma above too) are the production settings (spinlabs.pipeline
+    # PRODUCTION_*); each has a flag to turn it off. The coupling and sigma-scan stages share them.
     add_rate_args(opt, raman_note="The rates files hold every process either way")
     add_coupling_args(opt)
     add_verbosity_args(opt)
@@ -227,7 +227,7 @@ def _first(values: list | None):
 
 
 def _rate_options(args: argparse.Namespace) -> dict:
-    """Coupling and rate settings of a run (defaults: the paper's production settings)."""
+    """Coupling and rate settings of a run (defaults: the production settings)."""
     return dict(**coupling_options(args), sigma=args.sigma, b_field_mt=args.b_field, **rate_options(args))
 
 

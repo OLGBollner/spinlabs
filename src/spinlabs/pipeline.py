@@ -351,7 +351,7 @@ def load_raw_inputs(
 
 DEFAULT_SIGMA_MEV = 3.5  # Gaussian broadening of the spectral functions (meV)
 ALL_PROCESSES = ("first_order", "second_order", "two_phonon")
-# Production settings of the paper figures (paper/config.py of the paper repository), the defaults of `spinlabs run`:
+# Production settings, the defaults of `spinlabs run`:
 # Debye direct rate, zero-gap pairs left out of the two-phonon lines, sqrt(V_ii V_jj) fill of the pairs not
 # run, inconsistent pairs excluded, T1 from the direct and two-phonon rates (no first-order Raman), 0-600 K.
 PRODUCTION_DIRECT = "debye"
@@ -705,7 +705,7 @@ def run_full_pipeline(
     ``direct`` is the one-phonon model (TransitionRate.DIRECT_MODELS; "debye" fits the phonon spectrum's
     acoustic modes), ``nogap`` leaves the zero-gap pairs (PhononSpectrum.deg_groups) out of the two-phonon
     lines, and ``processes`` are the rate processes T1 is solved from (default all). The `spinlabs run`
-    defaults are the paper's production settings (PRODUCTION_*).
+    defaults are the production settings (PRODUCTION_*).
       5. Save all results bunched together in a dedicated unique run folder
       6. (Optional) Generate and save publication-ready figures
     Keyword-only wrapper: see :func:`_execute_pipeline` for the pipeline body.

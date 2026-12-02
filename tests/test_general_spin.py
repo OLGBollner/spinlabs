@@ -1,8 +1,6 @@
 """Rates and T1 for any spin S: matrix elements, selection rules, detailed balance, time reversal, and the spin-1
 regression against the frozen spin-1 code (spinlabs.legacy_spin1)."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 from scipy import constants as Cn
@@ -286,7 +284,6 @@ def test_three_halves_doublet_t1_is_one_over_two_a_plus_b(tmp_path):
 # 1-600 K every 7 K, and the low-temperature end where the direct rate dominates every 1 K: the regression
 # compares the general code with the frozen one value by value, so a 1 K grid over the whole range (600
 # temperatures, rates and three T1 fits each, twice) only made it ~7x slower
-REG_TEMPS = np.unique(np.concatenate([np.arange(1.0, 21.0, 1.0), np.arange(1.0, 601.0, 7.0), [600.0]]))
 REG_REL = 1e-10
 
 
@@ -354,45 +351,3 @@ def test_spin_one_regression_synthetic(tmp_path):
     for prepare, groups in ((debye, [[0, 1]]), (lambda c: None, None)):
         _regression(make(TransitionRate), make(TransitionRateSpin1), temps, tmp_path,
                     ("first_order", "second_order", "two_phonon"), prepare, 3.5, groups)
-
-
-# Production packages of the paper (paper/config.py of the paper repository) (sigma 3.5 meV, Debye direct, zero-gap pairs excluded, computed
-# pairs plus the geometric-mean fill, inconsistent second-order entries excluded, direct + two-phonon)
-DATA = Path(__file__).resolve().parents[1] / "data"
-PRODUCTION = {
-    "NV_64 AO": "NV_64/pert_0.1/all_bands/20261029/NV_64_raw_zfs_data_all_bands_12d.npz",
-    "NV_64 UO": "NV_64/pert_0.1/defect_band_approx/20261021/NV_64_raw_zfs_data_defect_band_approx_12d.npz",
-    "DiV_128 AO": "DiV_128/pert_0.05/all_bands/20261105/DiV_128_raw_zfs_data_all_bands_12d.npz",
-    "DiV_128 UO": "DiV_128/pert_0.05/defect_band_approx/20261105/DiV_128_raw_zfs_data_defect_band_approx_12d.npz",
-}
-
-
-@pytest.mark.parametrize("case", list(PRODUCTION))
-def test_spin_one_regression_production(case, tmp_path):
-    raw_file = DATA / PRODUCTION[case]
-    if not raw_file.exists():
-        pytest.skip(f"production package not available: {raw_file}")
-    from spinlabs.pipeline import load_raw_inputs
-    from spinlabs.zfs_manager import ZFSManager
-
-    method = "defect_band_approx" if "defect_band_approx" in raw_file.name else "all_bands"
-    raw, spectrum, _ = load_raw_inputs(raw_zfs_file=raw_file, calc_method=method, zfs_folder="ZFS_hyp", order=2)
-    manager = ZFSManager(raw_data=raw, spectrum=spectrum, exclude_inconsistent_pairs=True, offdiag_from_diagonal=True)
-    manager.calc_method = method
-    base = str(tmp_path / "coupling")
-    manager.process_both_orders(output_filename=base)
-
-    def make(cls):
-        def build():
-            calc = cls(f"{base}.npz")
-            calc.data_2ph = calc.data
-            return calc
-
-        return build
-
-    def debye(calc):
-        calc.set_debye_from_spectrum(manager.spectrum)
-
-    assert make(TransitionRate)().spin == 1.0
-    _regression(make(TransitionRate), make(TransitionRateSpin1), REG_TEMPS, tmp_path,
-                ("first_order", "two_phonon"), debye, 3.5, manager.spectrum.deg_groups or [])

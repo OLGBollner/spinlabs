@@ -158,7 +158,7 @@ def test_defect_table_without_t1_is_d_only():
     assert "T_{1" not in tex
 
 
-def test_defect_table_layout_matches_the_paper():
+def test_defect_table_layout():
     """Caption first, UO before AO, DiV shown as VV, label tab:zfs_d, a single-column table."""
     from spinlabs.tables import merge_rows, render_defect_table
 

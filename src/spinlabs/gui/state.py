@@ -49,7 +49,7 @@ class GuiState:
     comparisons: list[dict] = field(default_factory=list)
     # experimental-data folder chosen in a comparison (<folder>/<defect>/*.csv); None: found next to the packages
     experiment_dir: str | None = None
-    # Save figure in the paper figures' style (spinlabs.figure_style); False: the CLI's
+    # Save figure in the paper style (spinlabs.figure_style); False: the CLI's
     paper_figures: bool = True
 
 

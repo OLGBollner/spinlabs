@@ -308,8 +308,7 @@ def package_digest(path: Path) -> str:
 # ---------------------------------------------------------------------------------------------------- experiment
 
 EXPERIMENT_DIRNAME = "experimental_data"  # <root>/experimental_data/<defect>/*.csv (spinlabs.experimental)
-# Series a new comparison leaves unticked, as the paper figures do: Jarmola et al. (2012) S2 (plot_t1_vs_experiment
-# EXPERIMENT_EXCLUDE; M2 "S2 present but not used")
+# Series a new comparison leaves unticked: Jarmola et al. (2012) S2, shown only on request
 EXPERIMENT_OFF_BY_DEFAULT = ("NV/Jarmola_2012/S2",)
 
 
