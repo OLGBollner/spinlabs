@@ -9,7 +9,6 @@ placeholder files with your data. All values here are placeholders.
 experimental_data/
     <defect>/
         <Author>_<year>.csv   one per source: digitized series (WebPlotDigitizer CSV export)
-        D.json                optional: the measured D for `spinlabs table defects`
 ```
 
 ## `<Author>_<year>.csv`
@@ -25,9 +24,3 @@ column), one row of column roles and the data. Shorter series leave their cells 
   and rate invert).
 
 `DEFECT/Author_2000.csv` is a relaxation source with two series, `DEFECT/Author_2001.csv` a rates source.
-
-## `D.json`
-
-`{"d_mhz": "<value>", "cite": "<BibTeX key>"}`: the measured zero-field splitting D in MHz, written with the
-precision the source gives, and its citation. `spinlabs table defects` shows it in the D_experiment column
-(`--experiment-dir` points at a folder elsewhere); a defect without one shows ---.

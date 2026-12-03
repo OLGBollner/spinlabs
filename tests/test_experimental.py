@@ -194,21 +194,8 @@ def test_folder_is_found_in_the_working_directory_next_to_a_package_or_where_cho
     assert find_experiment_folder("NV") == tree / "experimental_data" / "NV"
 
 
-def test_measured_d_file_is_optional(tmp_path):
-    from spinlabs.experimental import read_measured_d
-
-    assert read_measured_d(tmp_path) is None
-    (tmp_path / "D.json").write_text('{"d_mhz": 1000.50, "cite": "author_2000"}')
-    assert read_measured_d(tmp_path) == {"d_mhz": "1000.5", "cite": "author_2000"}
-    (tmp_path / "D.json").write_text('{"d_mhz": "35.0"}')
-    assert read_measured_d(tmp_path) == {"d_mhz": "35.0", "cite": None}  # as written: the source's precision
-    (tmp_path / "D.json").write_text('{"cite": "author_2000"}')
-    with pytest.raises(ValueError, match="d_mhz"):
-        read_measured_d(tmp_path)
-
-
 def test_the_template_folder_reads_as_documented():
-    from spinlabs.experimental import load_experimental_data, read_measured_d
+    from spinlabs.experimental import load_experimental_data
 
     folder = TEMPLATE / "DEFECT"
     data = load_experimental_data(folder)
@@ -216,4 +203,3 @@ def test_the_template_folder_reads_as_documented():
     assert [s.kind for s in data["Author_2000"]] == ["relaxation", "relaxation"]
     assert [s.kind for s in data["Author_2001"]] == ["omega", "gamma"]
     assert len(relaxation_series(data["Author_2001"])) == 1  # T1 from Omega and gamma
-    assert read_measured_d(folder) == {"d_mhz": "1000", "cite": "author_2000"}

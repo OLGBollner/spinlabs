@@ -3,8 +3,6 @@
     experimental_data/
         <defect>/                one folder per defect, named as in the packages (NV, DiV, V_Si, ...)
             <Author>_<year>.csv  one CSV per source: its digitized series (layout below)
-            D.json               optional: the measured D of the defect for the defect table,
-                                 {"d_mhz": "1000", "cite": "author_2000"} (the value as printed, a BibTeX key)
 
 ``templates/experimental_data`` in the spinlabs repository is a filled-in example with placeholder values.
 
@@ -32,7 +30,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -237,7 +234,6 @@ def load_experimental_data(folder: str | Path = "experimental_data") -> dict[str
 
 
 EXPERIMENT_DIRNAME = "experimental_data"
-MEASURED_D_FILE = "D.json"
 
 
 def find_experiment_folder(defect: str, near: str | Path | None = None, root: str | Path | None = None) -> Path | None:
@@ -253,18 +249,3 @@ def find_experiment_folder(defect: str, near: str | Path | None = None, root: st
         if folder.is_dir():
             return folder
     return None
-
-
-def read_measured_d(folder: str | Path) -> dict | None:
-    """The measured D of ``folder``/D.json: {"d_mhz": str, "cite": str | None}, or None without the file.
-
-    ``d_mhz`` is kept as written (the precision the source gives) and ``cite`` is a BibTeX key.
-    """
-    path = Path(folder) / MEASURED_D_FILE
-    if not path.is_file():
-        return None
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or raw.get("d_mhz") in (None, ""):
-        raise ValueError(f"{path}: expected {{\"d_mhz\": \"<value>\", \"cite\": \"<bibtex key>\"}}")
-    cite = raw.get("cite")
-    return {"d_mhz": str(raw["d_mhz"]), "cite": str(cite) if cite else None}
