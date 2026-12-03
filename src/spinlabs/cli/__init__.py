@@ -28,7 +28,6 @@ def build_parser() -> argparse.ArgumentParser:
     from spinlabs.cli.plotting import build_plot_parser
     from spinlabs.cli.run import build_run_parser
     from spinlabs.cli.symmetrize import build_symmetrize_parser
-    from spinlabs.cli.tables import build_table_parser
     from spinlabs.cli.update import build_update_parser
 
     parser = argparse.ArgumentParser(prog="spinlabs", description="SpinLabs command line tools")
@@ -42,9 +41,6 @@ def build_parser() -> argparse.ArgumentParser:
     build_gui_parser(subparsers.add_parser("gui", help="Interactive convergence viewer (Tk)"))
 
     build_run_parser(subparsers.add_parser("run", help="Run the end-to-end analysis pipeline"))
-
-    table_parser = subparsers.add_parser("table", help="LaTeX table commands")
-    build_table_parser(table_parser.add_subparsers(dest="command", required=True))
 
     build_list_parser(
         subparsers.add_parser("list", help="When the latest packaged data and runs were made")

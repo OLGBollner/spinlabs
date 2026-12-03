@@ -162,7 +162,7 @@ from that snapshot.
   `convergence_test_decont/` (`data/<defect>_<cell>/full_decont/<date>/`). Each set is one dataset
   of method `decont` (calc_method `full_decont`): `--query`/`--latest` and `spinlabs list` find its
   folder, and loading it (`RawZFSData.load`, `load_convergence`) combines the sublevels into the
-  decontaminated D (`RawZFSData.decontaminated`), so `spinlabs run`, `plot` and `tables` take
+  decontaminated D (`RawZFSData.decontaminated`), so `spinlabs run` and `plot` take
   `--method decont` like `all`/`unpaired`. The per-sublevel files stay, with
   `spinlabs.decont.load_sublevel_set` / `load_conv_sublevel_set` and
   `spinlabs.registry.find_sublevel_sets` for the raw sublevels.
