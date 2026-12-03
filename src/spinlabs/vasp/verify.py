@@ -22,6 +22,7 @@ from pathlib import Path
 from spinlabs.vasp.modes import mode_numbers, pair_numbers
 from spinlabs.vasp.slurm_logs import summarize, unfinished_reasons
 from spinlabs.vasp.occupations import describe_kpoints, kpoints_is_gamma_only, nbands_problems
+from spinlabs.vasp.settings import normalize_value, repeated_tags
 from spinlabs.vasp.trees import (
     SUBLEVELS_DIR, decont_ground_state, read_outcar_time, sbatch_time, script_ranks, step_sizes,
 )
@@ -61,6 +62,28 @@ def script_config(text: str) -> dict[str, str]:
         default = re.fullmatch(r"\$\{\w+:?-(.*)\}", val)
         config.setdefault(m.group(1).upper(), (default.group(1) if default else val).strip("'\""))
     return config
+
+
+def tag_repeats(folder: Path) -> list[str]:
+    """Every tag set more than once in the INCARs the tree runs with (input/INCAR and, in a decontamination
+    tree, input/sublevels/<name>/INCAR): a WARNING when the values differ (only one of them takes effect, and
+    the checks here may read another), a NOTE when they agree."""
+    folder = Path(folder)
+    incars = [folder / "input" / "INCAR"]
+    if is_decont_tree(folder):
+        incars += sorted((folder / "input" / SUBLEVELS_DIR).glob("*/INCAR"))
+    problems: list[str] = []
+    for incar in incars:
+        if not incar.is_file():
+            continue
+        name = incar.relative_to(folder)
+        for tag, values in repeated_tags(_read(incar)).items():
+            where = ", ".join(f"line {line_no}: {value}" for value, line_no in values)
+            if len({normalize_value(value) for value, _ in values}) > 1:
+                problems.append(f"WARNING: {name}: {tag} is set {len(values)} times with different values ({where})")
+            else:
+                problems.append(f"NOTE: {name}: {tag} is set {len(values)} times, each to {values[0][0]} ({where})")
+    return problems
 
 
 def is_decont_tree(folder: Path) -> bool:
@@ -104,7 +127,8 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
 
     Returns a list of problem descriptions (empty when everything is
     consistent).  Path problems are FAILs; INCAR policy issues that only
-    risk slow or unusual runs are WARNINGs.
+    risk slow or unusual runs are WARNINGs; NOTEs are informational (a tag
+    repeated with the same value).
     """
     problems: list[str] = []
     folder = folder.resolve()
@@ -150,6 +174,7 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
             f"FAIL: KPOINTS is {describe_kpoints(ktext)}, not Gamma 1 1 1 -- the ZFS runs are far too slow "
             "or fail on a finer grid"
         )
+    problems.extend(tag_repeats(folder))
     if not incar.is_file():
         problems.append(f"FAIL: missing {incar}")
     elif is_decont_tree(folder):
@@ -389,7 +414,7 @@ def main(folder: Path, argv: list[str] | None = None) -> int:
     problems = verify_setup(folder, script)
     for p in problems:
         print(p)
-    if not problems:
+    if not [p for p in problems if not p.startswith("NOTE")]:
         print("OK: setup looks consistent -- ready for sbatch")
     offer_rescale(folder, script)
     return 1 if any(p.startswith("FAIL") for p in problems) else 0

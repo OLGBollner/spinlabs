@@ -52,10 +52,11 @@ def normalize_value(value: str) -> str:
     return f"{int(number)}" if number.is_integer() and "." not in text and "E" not in upper else f"{number:g}"
 
 
-def read_incar(path: str | Path) -> dict[str, str]:
-    """KEY -> normalized value of an INCAR; comments (# or !) and ';'-separated statements handled."""
-    settings: dict[str, str] = {}
-    for line in Path(path).read_text(errors="replace").splitlines():
+def incar_statements(text: str) -> list[tuple[str, str, int]]:
+    """(KEY, raw value, line number) of every assignment in INCAR text, in order; comments (# or !) and
+    ';'-separated statements handled."""
+    out = []
+    for line_no, line in enumerate(text.splitlines(), 1):
         line = re.split(r"[#!]", line, maxsplit=1)[0]
         for statement in line.split(";"):
             if "=" not in statement:
@@ -63,8 +64,22 @@ def read_incar(path: str | Path) -> dict[str, str]:
             key, value = statement.split("=", 1)
             key = key.strip().upper()
             if key:
-                settings[key] = normalize_value(value)
-    return settings
+                out.append((key, value.strip(), line_no))
+    return out
+
+
+def read_incar(path: str | Path) -> dict[str, str]:
+    """KEY -> normalized value of an INCAR (the last assignment of a repeated tag)."""
+    return {key: normalize_value(value)
+            for key, value, _ in incar_statements(Path(path).read_text(errors="replace"))}
+
+
+def repeated_tags(text: str) -> dict[str, list[tuple[str, int]]]:
+    """KEY -> [(raw value, line number), ...] of every tag assigned more than once in INCAR text."""
+    seen: dict[str, list[tuple[str, int]]] = {}
+    for key, value, line_no in incar_statements(text):
+        seen.setdefault(key, []).append((value, line_no))
+    return {key: values for key, values in seen.items() if len(values) > 1}
 
 
 def outcar_settings(path: str | Path) -> dict[str, str]:
