@@ -564,7 +564,7 @@ run_one() {
     fi
     echo "$ID: $CHECK_MSG"
   else
-    echo "$ID: $label: the unperturbed structure ($INPUT_DIR/POSCAR)"
+    echo "$ID: $label: the unperturbed structure ($HEAD_DIR/$INPUT_DIR/POSCAR)"
   fi
   if [ "$DECONT" = 1 ]; then
     if decont_scf "$label" && decont_align "$label"; then

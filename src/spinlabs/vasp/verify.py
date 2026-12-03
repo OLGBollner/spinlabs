@@ -67,7 +67,7 @@ def script_config(text: str) -> dict[str, str]:
 def tag_repeats(folder: Path) -> list[str]:
     """Every tag set more than once in the INCARs the tree runs with (input/INCAR and, in a decontamination
     tree, input/sublevels/<name>/INCAR): a WARNING when the values differ (only one of them takes effect, and
-    the checks here may read another), a NOTE when they agree."""
+    the checks here may read another), a NOTE when they agree (no OK then either, but no failing exit)."""
     folder = Path(folder)
     incars = [folder / "input" / "INCAR"]
     if is_decont_tree(folder):
@@ -127,8 +127,8 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
 
     Returns a list of problem descriptions (empty when everything is
     consistent).  Path problems are FAILs; INCAR policy issues that only
-    risk slow or unusual runs are WARNINGs; NOTEs are informational (a tag
-    repeated with the same value).
+    risk slow or unusual runs are WARNINGs; NOTEs (a tag repeated with the
+    same value) do not fail the check but are not "consistent" either.
     """
     problems: list[str] = []
     folder = folder.resolve()
@@ -414,7 +414,7 @@ def main(folder: Path, argv: list[str] | None = None) -> int:
     problems = verify_setup(folder, script)
     for p in problems:
         print(p)
-    if not [p for p in problems if not p.startswith("NOTE")]:
+    if not problems:
         print("OK: setup looks consistent -- ready for sbatch")
     offer_rescale(folder, script)
     return 1 if any(p.startswith("FAIL") for p in problems) else 0

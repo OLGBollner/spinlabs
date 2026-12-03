@@ -288,8 +288,8 @@ def test_verify_setup_notes_a_tag_repeated_with_the_same_value(tmp_path, capsys,
 
     problems = _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nISYM = 0\nldmatrix = .true.\n")
     assert problems == ["NOTE: input/INCAR: LDMATRIX is set 2 times, each to .TRUE. (line 1: .TRUE., line 3: .true.)"]
-    assert main(tmp_path, []) == 0
-    assert "OK: setup looks consistent" in capsys.readouterr().out  # a NOTE alone does not hold it back
+    assert main(tmp_path, []) == 0  # not a failure ...
+    assert "OK: setup looks consistent" not in capsys.readouterr().out  # ... but not an OK either
 
 
 def test_verify_setup_checks_the_sublevel_incars_for_repeated_tags(tmp_path):
