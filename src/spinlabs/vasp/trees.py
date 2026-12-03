@@ -423,17 +423,26 @@ def resolve_sym_phonon(out: Path, phonon: Path, align: bool = True) -> Path:
     package`` pairs each dataset with the full spectrum of the file its job script names). A
     structure that cannot be aligned (no C3v, or a set off +-1) falls back to the classified-only
     phonon_data_sym<n>.npz. An existing file of that name is reused.
+
+    A ``phonon`` that is already symmetry-reduced (spinlabs symmetrize, or an earlier call) is used as it is:
+    no classification, symmetrization or alignment, nothing written. It must have its full spectrum next
+    to it (full_spectrum_of), which ``spinlabs package`` pairs the data with; ValueError otherwise.
     """
     data = out / "data"
     spectrum = parse_phonon_data(phonon)
     reduced = reduced_spectrum_reason(spectrum)
     if reduced is not None:
-        # Filtering and aligning a reduced spectrum find no partners: it would pass through as its own
-        # "full" spectrum (phonon_data[_aligned].npz) and its unaligned E modes be tagged aligned.
-        raise ValueError(
-            f"{phonon} is a symmetry-reduced phonon spectrum ({reduced}); pass the full spectrum "
-            "(the phonon code's, e.g. phonons.yaml or phonon_data.npz with every mode)"
-        )
+        # Already reduced: symmetrizing and aligning it again would find no partners (and tag its E modes
+        # aligned), so it is used as it is, once the full spectrum the analysis pairs it with is found.
+        try:
+            full = full_spectrum_of(phonon)
+        except ValueError as error:
+            raise ValueError(
+                f"{phonon} is a symmetry-reduced phonon spectrum ({reduced}) without its full spectrum: {error}. "
+                "Pass the full spectrum, or the reduced file next to it as spinlabs symmetrize writes them"
+            ) from error
+        LOGGER.info(f"symmetry-reduced phonon data used as it is: {phonon} ({reduced}; full spectrum {full.name})")
+        return phonon
     classify_and_pair(spectrum)
     symmetrized = symmetrize_degenerate_groups(spectrum)
     symmetrized.aligned = False  # classified only, unless aligned below

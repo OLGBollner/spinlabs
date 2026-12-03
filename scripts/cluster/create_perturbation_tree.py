@@ -55,7 +55,8 @@ def main() -> int:
         type=Path,
         default=None,
         help="phonon data file (default: <out>/data/phonon_data.npz; "
-        "the runs always use a symmetrised file in <out>/data)",
+        "the runs use a symmetrised copy in <out>/data, or the file itself when it is already "
+        "symmetry-reduced, next to its full spectrum)",
     )
     ap.add_argument("--vasp-binary", type=Path, default=None, help="VASP binary baked into the sbatch scripts")
     ap.add_argument(

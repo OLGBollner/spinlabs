@@ -131,7 +131,8 @@ def build_init_parser(subparsers) -> None:
     add_displacement_args(conv, default=None)
     conv.add_argument("--phonon", type=resolve_path, default=None,
                       help="phonon data file (default: <defect>/data/phonon_data.npz); symmetrized into "
-                      "data/phonon_data_sym<n>.npz first, as for the trees")
+                      "data/phonon_data_sym<n>.npz first, as for the trees, unless it is already "
+                      "symmetry-reduced (then used as it is)")
     conv.add_argument("--vasp-binary", type=resolve_path, default=None,
                       help="VASP binary (default: the one the defect's trees name)")
     conv.add_argument("--array-jobs", type=int, default=5, help="SLURM array jobs per convergence folder (default: 5)")
