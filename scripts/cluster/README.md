@@ -80,12 +80,15 @@ Submit it with
 sh run_perturbation_first_order.sh [sbatch options]
 ```
 
-which snapshots `SPINLABS_REPO` at its current commit into `.spinlabs-code/<commit>/`, runs the
-setup check of `verify_perturbation_setup.py` with that code (`python -m spinlabs.vasp.verify
---submit-check`, so the conda env with spinlabs must be active on the login node) and only then
-submits itself; every task then runs `perturbation_runner.sh` and the helper scripts below
-from that snapshot. A failed check prints `unable to start simulations: <reason>` and submits
-nothing; warnings (and notes, e.g. a repeated INCAR tag) are printed and need a `y` to submit.
+which runs `python -m spinlabs.vasp.submit` from `SPINLABS_REPO/src` on the login node (so the
+conda env with spinlabs must be active there). That module snapshots `SPINLABS_REPO` at its current
+commit into `.spinlabs-code/<commit>/`, previews the job with the snapshot's code (for a tree: the
+setup check of `verify_perturbation_setup.py`) and only then submits the script; every task then
+runs `perturbation_runner.sh` and the helper scripts below from that snapshot. A refusal prints
+`unable to start simulations: <reason>` and submits nothing; warnings (and notes, e.g. a repeated
+INCAR tag) are printed and need a `y` to submit. The job script only makes that one call, so a
+change to submitting or to the preview is a change in `src/spinlabs/vasp/submit.py` and reaches
+every tree whose script makes it, with no script update.
 
 `DISPLACEMENT` is how the step `PERT` moves the atoms along mode k (u = e/sqrt(m)):
 

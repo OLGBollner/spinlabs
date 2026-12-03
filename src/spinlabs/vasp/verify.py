@@ -410,7 +410,7 @@ def offer_rescale(folder: Path, script_name: str, ask=None) -> None:
 
 
 def submit_check(folder: Path, script_name: str, env: dict[str, str] | None = None, ask=None) -> int:
-    """The check a job script runs before it submits (sh run_*.sh, on the login node): 0 lets it submit.
+    """The setup check before a tree's job is submitted (spinlabs.vasp.submit, on the login node): 0 lets it submit.
 
     A FAIL stops it: each is printed as "unable to start simulations: <reason>". WARNINGs and NOTEs are
     printed and need a yes (``ask``, default input; no stdin is a no). ``env``: the environment the
@@ -461,12 +461,3 @@ def main(folder: Path, argv: list[str] | None = None) -> int:
     offer_rescale(folder, script)
     return 1 if any(p.startswith("FAIL") for p in problems) else 0
 
-
-if __name__ == "__main__":  # python -m spinlabs.vasp.verify --submit-check SCRIPT: the job scripts' gate
-    import os
-    import sys
-
-    _ap = argparse.ArgumentParser(description="Check this tree folder before its job script submits")
-    _ap.add_argument("--submit-check", metavar="SCRIPT", required=True, help="the job script being submitted")
-    _args = _ap.parse_args()
-    sys.exit(submit_check(Path.cwd(), _args.submit_check, dict(os.environ)))

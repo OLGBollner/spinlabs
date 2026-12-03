@@ -13,11 +13,11 @@
 # The loop itself (scripts/cluster/perturbation_runner.sh), the structure scripts and the
 # spinlabs package come from the repo in SPINLABS_REPO. Submit with
 #     sh run_perturbation_first_order.sh [sbatch options]
-# not plain sbatch: that snapshots SPINLABS_REPO at its current commit into
-# .spinlabs-code/<commit>/ here, runs the tree's setup check with it (spinlabs.vasp.verify:
-# "unable to start simulations: <reason>" and nothing submitted if it fails) and submits this
-# file with it, so every task of the submission runs that one version even if the repo is
-# pulled while the job runs.
+# not plain sbatch: on the login node that runs spinlabs.vasp.submit from SPINLABS_REPO, which
+# snapshots the repo at its current commit into .spinlabs-code/<commit>/ here, previews the job
+# with that code ("unable to start simulations: <reason>" and nothing submitted if it refuses)
+# and submits this file with it, so every task of the submission runs that one version even if
+# the repo is pulled while the job runs. Changes to submitting live in that module, not here.
 # create_perturbation_tree.py places this file in a defect's first_order/<pert>/all_bands/ folder and fills
 # the config (or set it by hand / export the variables before submitting).
 
@@ -39,29 +39,14 @@ ORDER=first_order
 RUNNER=scripts/cluster/perturbation_runner.sh
 
 if [ -z "${SLURM_JOB_ID:-}" ]; then
-  # ---- submit (login node): snapshot the repo at its current commit, then sbatch this file ----
-  case $SPINLABS_REPO in *'<'*) echo "FATAL: SPINLABS_REPO still has placeholder: '$SPINLABS_REPO'" >&2; exit 1 ;; esac
-  command -v sbatch >/dev/null 2>&1 || { echo "FATAL: sbatch not found -- submit from a login node" >&2; exit 1; }
-  commit=$(git -C "$SPINLABS_REPO" rev-parse --short=12 HEAD) \
-    || { echo "FATAL: SPINLABS_REPO is not a git checkout: $SPINLABS_REPO" >&2; exit 1; }
-  [ -z "$(git -C "$SPINLABS_REPO" status --porcelain --untracked-files=no -- src scripts/cluster)" ] \
-    || echo "WARNING: $SPINLABS_REPO has uncommitted changes in src/ or scripts/cluster/; the job runs commit $commit without them" >&2
-  code="$(pwd)/.spinlabs-code/$commit"
-  if [ ! -f "$code/$RUNNER" ]; then
-    mkdir -p "$code.tmp.$$"
-    git -C "$SPINLABS_REPO" archive "$commit" src scripts/cluster | tar -x -C "$code.tmp.$$" \
-      || { rm -rf "$code.tmp.$$"; echo "FATAL: could not snapshot $SPINLABS_REPO at $commit" >&2; exit 1; }
-    mv "$code.tmp.$$" "$code" 2>/dev/null || rm -rf "$code.tmp.$$"  # another submission made it meanwhile
-  fi
-  [ -f "$code/$RUNNER" ] || { echo "FATAL: commit $commit of $SPINLABS_REPO has no $RUNNER -- update the checkout (git pull)" >&2; exit 1; }
-  # the setup check (spinlabs.vasp.verify.submit_check) with the snapshotted code: nothing is submitted unless it passes
-  PYTHONPATH="$code/src${PYTHONPATH:+:$PYTHONPATH}" python -c "import spinlabs.vasp.verify" >/dev/null 2>&1 || {
-    echo "unable to start simulations: python cannot import spinlabs.vasp.verify from $code/src for the setup check (activate the conda env first)" >&2
+  # ---- submit (login node): spinlabs.vasp.submit, from SPINLABS_REPO, does it all: snapshot the repo at its
+  # current commit, preview the job with that code (the setup check), then sbatch this file ----
+  case $SPINLABS_REPO in *'<'*) echo "unable to start simulations: SPINLABS_REPO still has its placeholder: '$SPINLABS_REPO'" >&2; exit 1 ;; esac
+  PYTHONPATH="$SPINLABS_REPO/src${PYTHONPATH:+:$PYTHONPATH}" python -c "import spinlabs.vasp.submit" >/dev/null 2>&1 || {
+    echo "unable to start simulations: python cannot import spinlabs.vasp.submit from $SPINLABS_REPO/src (activate the conda env first)" >&2
     exit 1
   }
-  PYTHONPATH="$code/src${PYTHONPATH:+:$PYTHONPATH}" python -m spinlabs.vasp.verify --submit-check "$(basename "$0")" || exit 1
-  echo "Submitting $ORDER with spinlabs commit $commit (snapshot $code)"
-  exec sbatch --export=ALL,SPINLABS_CODE="$code" "$@" "$0"
+  PYTHONPATH="$SPINLABS_REPO/src${PYTHONPATH:+:$PYTHONPATH}" exec python -m spinlabs.vasp.submit --repo "$SPINLABS_REPO" "$0" "$@"
 fi
 
 # ---- job (started by SLURM): run the loop from the snapshot this submission made ----

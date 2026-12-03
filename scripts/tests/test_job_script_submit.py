@@ -29,22 +29,28 @@ def _repo(tmp_path: Path, version: str) -> Path:
     (repo / "scripts" / "cluster").mkdir(parents=True)
     (repo / "src" / "spinlabs").mkdir(parents=True)
     (repo / "src" / "spinlabs" / "__init__.py").write_text("")
-    # stand-in for the setup check the wrapper runs before it submits (FAKE_SETUP_PROBLEM: it fails)
+    # the real login-node submission (spinlabs.vasp.submit) with a stand-in for the setup check it runs
     (repo / "src" / "spinlabs" / "vasp").mkdir()
     (repo / "src" / "spinlabs" / "vasp" / "__init__.py").write_text("")
-    (repo / "src" / "spinlabs" / "vasp" / "verify.py").write_text(
-        "import os, sys\n"
-        "if __name__ == '__main__':\n"
-        "    if os.environ.get('FAKE_SETUP_PROBLEM'):\n"
-        "        print('unable to start simulations: ' + os.environ['FAKE_SETUP_PROBLEM'])\n"
-        "        sys.exit(1)\n"
-        "    print('setup check passed: ' + sys.argv[-1])\n"
-    )
+    shutil.copy2(REPO / "src" / "spinlabs" / "vasp" / "submit.py", repo / "src" / "spinlabs" / "vasp" / "submit.py")
+    _write_check(repo, version)
     _write_runner(repo, version)
     _git(repo, "init", "-q")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "v")
     return repo
+
+
+def _write_check(repo: Path, version: str) -> None:
+    """The setup check stand-in: FAKE_SETUP_PROBLEM makes it fail; it names its version."""
+    (repo / "src" / "spinlabs" / "vasp" / "verify.py").write_text(
+        "def submit_check(folder, script, env, ask=None):\n"
+        "    if env.get('FAKE_SETUP_PROBLEM'):\n"
+        "        print('unable to start simulations: ' + env['FAKE_SETUP_PROBLEM'])\n"
+        "        return 1\n"
+        f"    print('setup check {version} passed: ' + script)\n"
+        "    return 0\n"
+    )
 
 
 def _write_runner(repo: Path, version: str) -> None:
@@ -57,7 +63,7 @@ def _write_runner(repo: Path, version: str) -> None:
 def _tree(tmp_path: Path, repo: Path, order: str = "second_order") -> Path:
     """An all_bands folder with the wrapper and its config filled, plus stand-ins for the cluster tools."""
     tree = tmp_path / "tree"
-    tree.mkdir()
+    (tree / "input").mkdir(parents=True)  # a tree: the submission runs its setup check
     script = (TEMPLATES / f"run_perturbation_{order}.sh").read_text()
     for placeholder, value in (("<defect>", "NV_64"), ("<vasp_binary>", "/bin/true"),
                                ("<path_to_phonon_data.npz>", "/data/phon.npz"), ("<pert_scale>", "0.1"),
@@ -102,7 +108,30 @@ def test_submit_snapshots_the_commit_and_submits_itself(setup, tmp_path):
     args = (tmp_path / "sbatch_args").read_text().splitlines()
     assert args == [f"--export=ALL,SPINLABS_CODE={code}", "--array=0-3", "run_second_order.sh"]
     assert f"spinlabs commit {commit}" in r.stdout
-    assert "setup check passed: run_second_order.sh" in r.stdout
+    assert "setup check v1 passed: run_second_order.sh" in r.stdout
+
+
+def test_a_committed_change_to_the_submission_reaches_the_tree_without_touching_its_script(setup):
+    repo, tree = setup
+    _run(tree, "run_second_order.sh")
+    script = (tree / "run_second_order.sh").read_text()
+    _write_check(repo, "v2")  # a new preview step, committed and pulled
+    _git(repo, "commit", "-qam", "v2")
+
+    r = _run(tree, "run_second_order.sh")
+
+    assert r.returncode == 0, r.stderr
+    assert "setup check v2 passed" in r.stdout
+    assert (tree / "run_second_order.sh").read_text() == script
+
+
+def test_the_preview_runs_the_snapshot_not_uncommitted_code(setup):
+    repo, tree = setup
+    _write_check(repo, "dirty")  # not committed: the job would not run it either
+
+    r = _run(tree, "run_second_order.sh")
+
+    assert "setup check v1 passed" in r.stdout and "uncommitted changes" in r.stderr
 
 
 def test_a_failed_setup_check_submits_nothing(setup, tmp_path):
@@ -123,7 +152,7 @@ def test_no_python_for_the_setup_check_submits_nothing(setup, tmp_path):
     r = _run(tree, "run_second_order.sh")
 
     assert r.returncode == 1
-    assert "unable to start simulations: python cannot import spinlabs.vasp.verify" in r.stderr
+    assert "unable to start simulations: python cannot import spinlabs.vasp.submit" in r.stderr
     assert not (tmp_path / "sbatch_args").exists()
 
 
