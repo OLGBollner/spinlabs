@@ -304,6 +304,39 @@ def test_verify_setup_checks_the_sublevel_incars_for_repeated_tags(tmp_path):
     ]
 
 
+def test_submit_check_stops_on_a_fail_with_its_reason(tmp_path, capsys):
+    from spinlabs.vasp.verify import submit_check
+
+    _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nALGO = None\nISYM = 0\n")
+    assert submit_check(tmp_path, "run_x.sh", ask=lambda q: pytest.fail("a FAIL is never asked about")) == 1
+    out = capsys.readouterr().out
+    assert "unable to start simulations: INCAR ALGO=None is not self-consistent" in out
+    assert "setup check passed" not in out
+
+
+@pytest.mark.parametrize("answer, code", [("y", 0), ("", 1), ("n", 1)])
+def test_submit_check_asks_before_starting_with_warnings(tmp_path, capsys, answer, code):
+    from spinlabs.vasp.verify import submit_check
+
+    _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nISYM = 0\nENCUT = 520\nENCUT = 600\n")
+    asked = []
+    assert submit_check(tmp_path, "run_x.sh", ask=lambda q: asked.append(q) or answer) == code
+    out = capsys.readouterr().out
+    assert asked and "ENCUT is set 2 times with different values" in out
+    assert ("unable to start simulations" in out) == (code == 1)
+
+
+def test_submit_check_passes_a_clean_folder_and_takes_placeholders_from_the_environment(tmp_path, capsys):
+    from spinlabs.vasp.verify import submit_check
+
+    script = "DEFECT=${{DEFECT:-<defect>}}\nBINARY={bin}\nPHONON_PATH={phon}\nSPINLABS_REPO={repo}\n"
+    _verify_folder(tmp_path, script=script)
+    assert submit_check(tmp_path, "run_x.sh", env={}, ask=lambda q: "n") == 1  # <defect> not filled
+    assert "placeholder not filled: <defect>" in capsys.readouterr().out
+    assert submit_check(tmp_path, "run_x.sh", env={"DEFECT": "NV_64"}, ask=pytest.fail) == 0
+    assert "setup check passed" in capsys.readouterr().out
+
+
 def test_verify_setup_flags_algo_none(tmp_path):
     problems = _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nALGO = None\n")
     assert any(p.startswith("FAIL") and "ALGO=None" in p for p in problems)

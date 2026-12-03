@@ -14,8 +14,10 @@
 # spinlabs package come from the repo in SPINLABS_REPO. Submit with
 #     sh run_perturbation_second_order.sh [sbatch options]
 # not plain sbatch: that snapshots SPINLABS_REPO at its current commit into
-# .spinlabs-code/<commit>/ here and submits this file with it, so every task of the
-# submission runs that one version even if the repo is pulled while the job runs.
+# .spinlabs-code/<commit>/ here, runs the tree's setup check with it (spinlabs.vasp.verify:
+# "unable to start simulations: <reason>" and nothing submitted if it fails) and submits this
+# file with it, so every task of the submission runs that one version even if the repo is
+# pulled while the job runs.
 # create_perturbation_tree.py places this file in a defect's second_order/<pert>/all_bands/ folder and fills
 # the config (or set it by hand / export the variables before submitting).
 
@@ -53,6 +55,12 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     mv "$code.tmp.$$" "$code" 2>/dev/null || rm -rf "$code.tmp.$$"  # another submission made it meanwhile
   fi
   [ -f "$code/$RUNNER" ] || { echo "FATAL: commit $commit of $SPINLABS_REPO has no $RUNNER -- update the checkout (git pull)" >&2; exit 1; }
+  # the setup check (spinlabs.vasp.verify.submit_check) with the snapshotted code: nothing is submitted unless it passes
+  PYTHONPATH="$code/src${PYTHONPATH:+:$PYTHONPATH}" python -c "import spinlabs.vasp.verify" >/dev/null 2>&1 || {
+    echo "unable to start simulations: python cannot import spinlabs.vasp.verify from $code/src for the setup check (activate the conda env first)" >&2
+    exit 1
+  }
+  PYTHONPATH="$code/src${PYTHONPATH:+:$PYTHONPATH}" python -m spinlabs.vasp.verify --submit-check "$(basename "$0")" || exit 1
   echo "Submitting $ORDER with spinlabs commit $commit (snapshot $code)"
   exec sbatch --export=ALL,SPINLABS_CODE="$code" "$@" "$0"
 fi

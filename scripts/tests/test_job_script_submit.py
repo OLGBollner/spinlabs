@@ -29,6 +29,17 @@ def _repo(tmp_path: Path, version: str) -> Path:
     (repo / "scripts" / "cluster").mkdir(parents=True)
     (repo / "src" / "spinlabs").mkdir(parents=True)
     (repo / "src" / "spinlabs" / "__init__.py").write_text("")
+    # stand-in for the setup check the wrapper runs before it submits (FAKE_SETUP_PROBLEM: it fails)
+    (repo / "src" / "spinlabs" / "vasp").mkdir()
+    (repo / "src" / "spinlabs" / "vasp" / "__init__.py").write_text("")
+    (repo / "src" / "spinlabs" / "vasp" / "verify.py").write_text(
+        "import os, sys\n"
+        "if __name__ == '__main__':\n"
+        "    if os.environ.get('FAKE_SETUP_PROBLEM'):\n"
+        "        print('unable to start simulations: ' + os.environ['FAKE_SETUP_PROBLEM'])\n"
+        "        sys.exit(1)\n"
+        "    print('setup check passed: ' + sys.argv[-1])\n"
+    )
     _write_runner(repo, version)
     _git(repo, "init", "-q")
     _git(repo, "add", ".")
@@ -91,6 +102,29 @@ def test_submit_snapshots_the_commit_and_submits_itself(setup, tmp_path):
     args = (tmp_path / "sbatch_args").read_text().splitlines()
     assert args == [f"--export=ALL,SPINLABS_CODE={code}", "--array=0-3", "run_second_order.sh"]
     assert f"spinlabs commit {commit}" in r.stdout
+    assert "setup check passed: run_second_order.sh" in r.stdout
+
+
+def test_a_failed_setup_check_submits_nothing(setup, tmp_path):
+    _, tree = setup
+
+    r = _run(tree, "run_second_order.sh", FAKE_SETUP_PROBLEM="INCAR LDMATRIX is not .TRUE. -- no ZFS tensor")
+
+    assert r.returncode == 1
+    assert "unable to start simulations: INCAR LDMATRIX is not .TRUE." in r.stdout
+    assert not (tmp_path / "sbatch_args").exists()
+
+
+def test_no_python_for_the_setup_check_submits_nothing(setup, tmp_path):
+    _, tree = setup
+    (tree.parent / "bin" / "python").write_text("#!/bin/sh\nexit 1\n")  # an env without spinlabs
+    (tree.parent / "bin" / "python").chmod(0o755)
+
+    r = _run(tree, "run_second_order.sh")
+
+    assert r.returncode == 1
+    assert "unable to start simulations: python cannot import spinlabs.vasp.verify" in r.stderr
+    assert not (tmp_path / "sbatch_args").exists()
 
 
 def test_second_submit_reuses_the_snapshot(setup):

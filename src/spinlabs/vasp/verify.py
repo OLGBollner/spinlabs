@@ -45,11 +45,21 @@ def _tag_value(incar: str, tag: str) -> str | None:
     return m.group(1) if m else None
 
 
-def script_config(text: str) -> dict[str, str]:
+_ENV_DEFAULT = re.compile(r"\$\{(\w+):?-(.*)\}")  # ${VAR:-default}
+
+
+def _env_value(val: str, env: dict[str, str] | None) -> str | None:
+    """The value of a ``${VAR:-default}`` assignment that ``env`` overrides (set and non-empty), else None."""
+    m = _ENV_DEFAULT.fullmatch(val)
+    return env.get(m.group(1)) or None if (m and env) else None
+
+
+def script_config(text: str, env: dict[str, str] | None = None) -> dict[str, str]:
     """The script's VAR=value assignments, keys upper-cased (scripts may use binary=, BINARY=, ...).
 
-    A ``${VAR:-default}`` value gives its default, the value the job runs with; quotes and a
-    trailing comment are dropped. The first assignment of a name wins.
+    A ``${VAR:-default}`` value gives the value the job runs with: VAR from ``env`` (the environment
+    the script is submitted with) when set there, else the default; quotes and a trailing comment are
+    dropped. The first assignment of a name wins.
     """
     config: dict[str, str] = {}
     for line in text.splitlines():
@@ -59,8 +69,9 @@ def script_config(text: str) -> dict[str, str]:
         if not m:
             continue
         val = re.sub(r"\s+#.*$", "", m.group(2).strip())
-        default = re.fullmatch(r"\$\{\w+:?-(.*)\}", val)
-        config.setdefault(m.group(1).upper(), (default.group(1) if default else val).strip("'\""))
+        default = _ENV_DEFAULT.fullmatch(val)
+        value = _env_value(val, env) or (default.group(2) if default else val)
+        config.setdefault(m.group(1).upper(), value.strip("'\""))
     return config
 
 
@@ -122,8 +133,9 @@ def _check_decont_incars(folder: Path) -> list[str]:
     return problems
 
 
-def verify_setup(folder: Path, script_name: str) -> list[str]:
-    """Verify the folder's INCAR and SLURM script.
+def verify_setup(folder: Path, script_name: str, env: dict[str, str] | None = None) -> list[str]:
+    """Verify the folder's INCAR and SLURM script. ``env``: the environment the script is submitted with
+    (a placeholder it overrides is filled).
 
     Returns a list of problem descriptions (empty when everything is
     consistent).  Path problems are FAILs; INCAR policy issues that only
@@ -142,10 +154,13 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
         for line_no, line in enumerate(text.splitlines(), 1):
             if SKIP_LINE.match(line):
                 continue
+            assign = re.match(r"^\s*\w+=(\S+)", line)
+            if assign and _env_value(assign.group(1).strip("'\""), env):
+                continue  # set by the environment it is submitted with
             for ph in PLACEHOLDER.findall(line):
                 problems.append(f"FAIL: {script_name}:{line_no} placeholder not filled: {ph}")
         # path existence for the referenced files
-        assigns = script_config(text)
+        assigns = script_config(text, env)
         # The structure scripts come from the code snapshot of SPINLABS_REPO; older
         # self-contained scripts name them directly (checked only when present).
         required = ("BINARY", "PHONON_PATH", "SPINLABS_REPO")
@@ -394,6 +409,33 @@ def offer_rescale(folder: Path, script_name: str, ask=None) -> None:
     print(f"Updated {script_name}: -t {time}, -a {array}")
 
 
+def submit_check(folder: Path, script_name: str, env: dict[str, str] | None = None, ask=None) -> int:
+    """The check a job script runs before it submits (sh run_*.sh, on the login node): 0 lets it submit.
+
+    A FAIL stops it: each is printed as "unable to start simulations: <reason>". WARNINGs and NOTEs are
+    printed and need a yes (``ask``, default input; no stdin is a no). ``env``: the environment the
+    script is submitted with.
+    """
+    problems = verify_setup(Path(folder), script_name, env)
+    fails = [p for p in problems if p.startswith("FAIL")]
+    for p in fails:
+        print(f"unable to start simulations: {p.removeprefix('FAIL:').strip()}")
+    if fails:
+        return 1
+    if problems:
+        for p in problems:
+            print(p)
+        try:
+            answer = (ask or input)("Start the simulations anyway? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("unable to start simulations: the setup check found the problems above (not confirmed)")
+            return 1
+    print(f"setup check passed: {Path(folder) / script_name}")
+    return 0
+
+
 def main(folder: Path, argv: list[str] | None = None) -> int:
     """verify_perturbation_setup.py in a tree folder: check the setup, then the runs' progress.
 
@@ -418,3 +460,13 @@ def main(folder: Path, argv: list[str] | None = None) -> int:
         print("OK: setup looks consistent -- ready for sbatch")
     offer_rescale(folder, script)
     return 1 if any(p.startswith("FAIL") for p in problems) else 0
+
+
+if __name__ == "__main__":  # python -m spinlabs.vasp.verify --submit-check SCRIPT: the job scripts' gate
+    import os
+    import sys
+
+    _ap = argparse.ArgumentParser(description="Check this tree folder before its job script submits")
+    _ap.add_argument("--submit-check", metavar="SCRIPT", required=True, help="the job script being submitted")
+    _args = _ap.parse_args()
+    sys.exit(submit_check(Path.cwd(), _args.submit_check, dict(os.environ)))

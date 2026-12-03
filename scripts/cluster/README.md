@@ -80,9 +80,12 @@ Submit it with
 sh run_perturbation_first_order.sh [sbatch options]
 ```
 
-which snapshots `SPINLABS_REPO` at its current commit into `.spinlabs-code/<commit>/` and
+which snapshots `SPINLABS_REPO` at its current commit into `.spinlabs-code/<commit>/`, runs the
+setup check of `verify_perturbation_setup.py` with that code (`python -m spinlabs.vasp.verify
+--submit-check`, so the conda env with spinlabs must be active on the login node) and only then
 submits itself; every task then runs `perturbation_runner.sh` and the helper scripts below
-from that snapshot.
+from that snapshot. A failed check prints `unable to start simulations: <reason>` and submits
+nothing; warnings (and notes, e.g. a repeated INCAR tag) are printed and need a `y` to submit.
 
 `DISPLACEMENT` is how the step `PERT` moves the atoms along mode k (u = e/sqrt(m)):
 
