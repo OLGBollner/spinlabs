@@ -52,8 +52,8 @@ def _line_integral(calc, key, gap, temp=T, keep=None):
     """Raman rate straight from the definition, without binning.
 
     V2 holds the 1/2 of the Taylor series, so a pair i != j enters H as 2 V2_ij q_i q_j and
-    absorbing i while emitting j has |M|^2 = 4 |V2_ij|^2 n_i (n_j + 1); diagonal pairs keep the
-    diagonal-only convention, 2 |V2_ii|^2 n (n + 1) (Cambria et al., Eq. S12). Each mode is smeared
+    absorbing i while emitting j has |M|^2 = 4 |V2_ij|^2 n_i (n_j + 1); diagonal pairs, one term
+    of H each, have 2 |V2_ii|^2 n (n + 1). Each mode is smeared
     by SIGMA, and energy conservation puts the emitted phonon at w - gap:
     Gamma = 2 pi / hbar * integral dw sum_ij |M_ij|^2 G(w - w_i) G(w - gap - w_j) n(w) (n(w - gap) + 1).
     """

@@ -22,11 +22,6 @@ PAPER_RC = {
 }
 
 
-def apply_paper_style() -> None:
-    """Set the paper style for the rest of the process (scripts that only make styled figures)."""
-    matplotlib.rcParams.update(PAPER_RC)
-
-
 @contextmanager
 def paper_style():
     """Matplotlib's defaults with the paper style on top, for building one figure."""

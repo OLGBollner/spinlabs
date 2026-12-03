@@ -983,7 +983,7 @@ class ZFSManager:
         factor of about ten. In NV_64, where every pair is computed, the fill without the A x E pairs
         gives a T1 2.5-4.4x the all-pairs one (100-500 K, sigma 1-7.5 meV); with them 0.74-1.46x. Both
         figures predate the Taylor 1/2 in the second-order V_00 (2026-11-11), which halves the A x E fill.
-        Since then, kept on the computed pairs (S5 settings: AO, sigma 3.5 meV, 100-500 K), the fill gives
+        Since then, kept on the computed pairs (AO, sigma 3.5 meV, 100-500 K), the fill gives
         1.18-2.08x the computed T1 in NV_64 (0.73-1.34x before) and 1.07-1.46x in DiV_128 (0.64-0.80x).
         Pairs in ``computed`` (run, or derived by symmetry) keep their values.
         """

@@ -316,7 +316,7 @@ class ExperimentSeries:
 
     defect: str
     source: str  # the CSV's file name, e.g. Author_2000
-    label: str  # the series name in the CSV, e.g. S8, omega
+    label: str  # the series name in the CSV, e.g. sample_a, omega
     kind: str  # "relaxation" (T1 or 1/T1 of a polarized state), "omega" (0 <-> +-1) or "gamma" (+1 <-> -1)
     citation: str
     x: np.ndarray  # K

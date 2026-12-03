@@ -408,17 +408,6 @@ def plot_run_rates(
     return _finish_run_figures(figures, title and f"Rates: {title}", show)
 
 
-def plot_run_t1(run_dir: Path, out_dir: Path, fmt: str, dpi: int, show: bool):
-    """Plots T_1 relaxation times vs temperature, one curve per initial state."""
-    t1_files = find_t1_files(run_dir)
-    if not t1_files:
-        LOGGER.warning(f"no t1_relaxation*.npz in {run_dir}; T1 plot skipped")
-        return
-
-    out_file = out_dir / f"t1_vs_temperature.{fmt}"
-    plot_t1(t1_files, output_path=out_file, plain_name=True)
-
-
 def _method_label(calc_method: str) -> str:
     """The scheme's label (AO all orbitals, UO the unpaired orbitals, FD the full decontamination; legacy
     names read too), else the name itself."""
