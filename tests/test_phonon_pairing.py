@@ -85,13 +85,22 @@ def _reduced_nv64(folder):
     return path
 
 
-def test_tree_setup_refuses_a_reduced_spectrum(tmp_path):
+def test_tree_setup_uses_a_reduced_spectrum_as_it_is(tmp_path):
+    """An already symmetrized file is neither symmetrized nor aligned again, and nothing is written."""
+    out = tmp_path / "NV_64"
+    full, reduced = _pair(out / "data", stub="_aligned")
+    before = {p.name: p.read_bytes() for p in (out / "data").iterdir()}
+    assert resolve_sym_phonon(out, reduced) == reduced
+    assert {p.name: p.read_bytes() for p in (out / "data").iterdir()} == before
+
+
+def test_tree_setup_refuses_a_reduced_spectrum_without_its_full_one(tmp_path):
     # NV_216: a reduced file where the full spectrum belongs passed through filter and alignment
     # unchanged and was written as its own "full" phonon_data_aligned.npz.
     out = tmp_path / "NV_64"
     (out / "data").mkdir(parents=True)
     reduced = _reduced_nv64(out / "data")
-    with pytest.raises(ValueError, match=r"symmetry-reduced phonon spectrum \(126 of 189 modes\)"):
+    with pytest.raises(ValueError, match=r"symmetry-reduced phonon spectrum \(126 of 189 modes\) without its full"):
         resolve_sym_phonon(out, reduced)
     assert sorted(p.name for p in (out / "data").iterdir()) == ["phonon_data.npz"]  # nothing written
 
