@@ -40,6 +40,7 @@ from spinlabs.methods import (
     ground_state_dir,
     is_hse_folder,
     method_from_path,
+    method_of_folder,
 )
 from spinlabs.vasp.hse import is_hse
 from spinlabs.vasp.settings import (
@@ -125,7 +126,8 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         choices=CLI_CHOICES,
         default=None,
         metavar="METHOD",
-        help="ZFS calculation method(s) to package: all/AO, unpaired/UO and/or decont (full spin decontamination: one "
+        help="ZFS calculation method(s) to package (with --conv: the convergence folders of these methods): "
+        "all/AO, unpaired/UO and/or decont (full spin decontamination: one "
         "file per spin sublevel in one folder, each with its ground state from <defect-folder>/<ground state>/<sublevel>, "
         f"ground state {folder_names('ground_state', ('full_decont',))}; "
         "only runs with a ZFS tensor in every sublevel). Default: every method the defect has trees for.",
@@ -1046,8 +1048,8 @@ def _run_conv(args: argparse.Namespace, defect_folder: Path) -> None:
     # packaging. These defaults MUST mirror the argparse defaults below; if
     # one changes, change both, or a matching user value silently skips the
     # warning.
-    defaults = {"orders": "first,second", "pert": None, "method": None}
-    for opt in ("orders", "pert", "method"):
+    defaults = {"orders": "first,second", "pert": None}
+    for opt in ("orders", "pert"):
         if getattr(args, opt, defaults[opt]) != defaults[opt]:
             LOGGER.warning(f"--{opt.replace('_', '-')} is ignored with --conv")
     if getattr(args, "no_mass_weighted", False):
@@ -1056,9 +1058,15 @@ def _run_conv(args: argparse.Namespace, defect_folder: Path) -> None:
     functional = getattr(args, "functional", None)
     if functional is not None:  # HSE06 folders are METHODS[...].hse_convergence
         conv_roots = [p for p in conv_roots if is_hse_folder(p.name) == (functional == "hse")]
+    methods = getattr(args, "method", None)
+    if methods:  # the method a folder belongs to, from its name (methods.method_of_folder)
+        keys = {normalize_calc_method(m) for m in methods}
+        conv_roots = [p for p in conv_roots if method_of_folder(p.name) in keys]
     if not conv_roots:
+        wanted = [f"--functional {functional}"] if functional else []
+        wanted += [f"--method {' '.join(methods)}"] if methods else []
         raise SystemExit(f"No convergence* folders found under {defect_folder}"
-                         + (f" (--functional {functional})" if functional else ""))
+                         + (f" ({', '.join(wanted)})" if wanted else ""))
     scanned = [s for root in conv_roots for s in _scan_conv(args, defect_folder, root)]
     # The defect's phonon data, chosen as for the perturbation trees: the full spectrum the job scripts name
     # (one of each kind per defect), else (older folders) the defect's phonon file found by name.

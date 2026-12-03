@@ -629,3 +629,29 @@ def test_scan_flags_entries_with_the_wrong_zfs_shape(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert "D-tensor shape check" in out
     assert "NV_512 AO pert 0.025: 1 suspicious run folder(s): 1" in out
+
+
+@pytest.mark.parametrize("method, packaged", [(["UO"], {"UO"}), (["unpaired"], {"UO"}), (["all", "UO"], {"AO", "UO"}),
+                                              (None, {"AO", "UO", None})])  # None: misc names no method
+def test_conv_method_packages_only_that_methods_folders(tmp_path, monkeypatch, caplog, method, packaged):
+    for name in ("convergence_test_AO", "convergence_test_occup", "convergence_test_misc"):  # occup: legacy UO
+        for p in (0.025, 0.05):
+            _outcar(tmp_path / "NV_512" / name / "runs" / f"0_pert_{p:g}" / "OUTCAR", (1.0, 1.0, 2.0))
+    db = _registry(monkeypatch, tmp_path)
+    args = _conv_args(tmp_path, None)
+    args.method = method
+
+    _run_conv(args=args, defect_folder=tmp_path / "NV_512")
+
+    rows = {r[0] for r in sqlite3.connect(db).execute("SELECT calc_method FROM files WHERE kind = 'convergence'")}
+    assert rows == packaged
+    assert "ignored with --conv" not in caplog.text
+
+
+def test_conv_method_without_its_folder_says_what_was_asked(tmp_path, monkeypatch):
+    _conv_tree(tmp_path)  # convergence_test_all: AO only
+    _registry(monkeypatch, tmp_path)
+    args = _conv_args(tmp_path, None)
+    args.method = ["UO"]
+    with pytest.raises(SystemExit, match=r"No convergence\* folders found under .*NV_512 \(--method UO\)"):
+        _run_conv(args=args, defect_folder=tmp_path / "NV_512")
