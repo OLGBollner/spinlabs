@@ -90,7 +90,8 @@ def build_init_parser(subparsers) -> None:
                       help="SLURM array jobs per convergence folder (default: 5)")
     pert.add_argument("--phonon", type=resolve_path, default=None,
                       help="phonon data file (default: <defect>/data/phonon_data.npz); the runs use a symmetrized "
-                      "copy in <defect>/data")
+                      "copy in <defect>/data, or the file itself when it is already symmetry-reduced "
+                      "(phonon_data_sym<n>[_aligned].npz next to its full spectrum)")
     pert.add_argument("--vasp-binary", type=resolve_path, default=None, help="VASP binary for the job scripts")
     pert.add_argument("--array-jobs", type=int, default=10, help="SLURM array jobs per tree (default: 10)")
     pert.add_argument("--max-hours", type=float, default=None,
