@@ -5,7 +5,7 @@ For each run folder (runs/<i> or runs/<i>_<j>; the modes come from the name): di
 finish, is the OUTCAR clean, does VASP's symmetry handling fit the modes (at most 6 ops
 for A1/A2, 2 for E), and does the ZFS change have the shape the modes' symmetry allows
 (A1/A2: only the A1 part; E: mainly the E part). The ground-state ZFS comes from the
-tree's ZFS_hyp/ZFS_occup OUTCAR unless --reference is given.
+OUTCAR of the tree's ground-state folder (spinlabs.vasp.run_checks.reference_outcar) unless --reference is given.
 
     python check_run.py runs/*/ --phonons ../../../data/phonon_data.npz [--warn-only]
 
@@ -19,6 +19,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from spinlabs.methods import folder_names
 from spinlabs.parsers import parse_phonon_data
 from spinlabs.vasp.run_checks import check_run
 from spinlabs.vasp.structures import run_modes
@@ -28,7 +29,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", type=Path, nargs="+", help="run folder(s), e.g. runs/*/")
     ap.add_argument("--phonons", type=Path, required=True, help="phonon file the runs were made from")
-    ap.add_argument("--reference", type=Path, help="ground-state OUTCAR (default: the tree's ZFS_hyp/ZFS_occup)")
+    ap.add_argument("--reference", type=Path, help="ground-state OUTCAR (default: the OUTCAR of the tree's ground-state folder, "
+                    f"{folder_names('ground_state', legacy=True)})")
     ap.add_argument("--write-check", action="store_true", help="write a CHECK file into suspicious run folders")
     ap.add_argument("--warn-only", action="store_true", help="print only suspicious runs")
     args = ap.parse_args()

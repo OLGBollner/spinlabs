@@ -8,7 +8,7 @@ import json
 import numpy as np
 
 from spinlabs.cli import add_verbosity_args
-from spinlabs.methods import CLI_CHOICES
+from spinlabs.methods import CLI_CHOICES, folder_names
 from spinlabs.utils import resolve_path
 
 TRACE_TOL_MHZ = 0.05  # VASP prints the tensor to 3 decimals; a traceless one sums to within rounding
@@ -24,7 +24,7 @@ def build_calc_parser(subparsers) -> None:
         "--method", choices=CLI_CHOICES, default=None,
         help="all/AO: the OUTCAR tensor as VASP reports it; unpaired/UO: with the defect-band spin correction "
         "(S from NUPDOWN); decont: the spin-decontaminated tensor of the ms_*/ sublevels. Default: from the "
-        "folder (ms_*/ folders: decont; ZFS_AO, ZFS_UO, ZFS_full by name)",
+        f"folder (ms_*/ folders: decont; else by its name, {folder_names('ground_state', legacy=True)})",
     )
     zfs.add_argument("--json", type=resolve_path, default=None, help="also write the numbers to this JSON file")
     add_verbosity_args(zfs)

@@ -4,8 +4,8 @@ import argparse
 from itertools import product
 from pathlib import Path
 
-from spinlabs.methods import CLI_CHOICES, method_from_path
-from spinlabs.cli import add_verbosity_args
+from spinlabs.methods import CLI_CHOICES, folder_names, method_from_path
+from spinlabs.cli import add_functional_query_arg, add_verbosity_args, query_functional
 from spinlabs.cli.coupling import build_coupling_parser
 from spinlabs.cli.production import (
     add_coupling_args,
@@ -43,6 +43,8 @@ def build_run_parser(parser: argparse.ArgumentParser) -> None:
         "All other run options (temperatures, --init-state, --plot, ...) apply to each dataset",
     )
 
+    add_functional_query_arg(inputs)
+
     opt = parser.add_argument_group("options")
     opt.add_argument("-ph", "--phonon-file", type=resolve_path, metavar="FILE", help="phonopy.yaml or phonon_data.npz")
     opt.add_argument("--two-phonon", type=resolve_path, metavar="FILE", help="Two-phonon Raman .npz file (optional)")
@@ -50,8 +52,8 @@ def build_run_parser(parser: argparse.ArgumentParser) -> None:
         "--method",
         nargs="+",
         choices=CLI_CHOICES,
-        help="Calculation method: all/AO (all orbitals, ZFS_AO), unpaired/UO (unpaired orbitals, ZFS_UO), "
-        "decont (the full spin decontamination, a set of per-sublevel packages, ZFS_full). "
+        help="Calculation method: all/AO (all orbitals), unpaired/UO (unpaired orbitals), decont (the full spin "
+        f"decontamination, a set of per-sublevel packages); ground-state folders {folder_names('ground_state')}. "
         "Inferred from the input name when omitted. With --query, several may be given",
     )
     opt.add_argument(
@@ -145,7 +147,7 @@ class _MethodMap(dict):
     """--method value (any name of a method, spinlabs.methods) -> (calc_method, ground-state folder).
 
     The ground-state folder is None: the parser takes the method's folder that exists (ZFS_AO / ZFS_UO /
-    ZFS_full, or the legacy ZFS_hyp / ZFS_occup)."""
+    ZFS_full, or a legacy name: spinlabs.methods.ground_state_dir)."""
 
     def __missing__(self, name):
         return (normalize_calc_method(name), None)
@@ -299,6 +301,7 @@ def _run_query(args: argparse.Namespace) -> None:
             pert_scale=pert_scale,
             pert_order=parse_orders(args.order) if args.order else None,
             latest=True,
+            functional=query_functional(args),
         )
         for path in matched:
             if path not in seen:

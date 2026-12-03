@@ -5,16 +5,20 @@ spinlabs.vasp.trees). ``--hse`` builds the HSE06 folders, named <...>_HSE (spinl
 import argparse
 
 from spinlabs.cli import add_verbosity_args
-from spinlabs.methods import CLI_CHOICES, METHODS, normalize_calc_method
+from spinlabs.methods import CLI_CHOICES, METHODS, RELAX_DIR, folder_names, normalize_calc_method
 from spinlabs.utils import resolve_path
 from spinlabs.vasp.mode_selection import DEFAULT_N_MODES
 from spinlabs.vasp.structures import add_displacement_args, displacement_from_args
 
 
+_AO, _UO, _FD = METHODS["AO"], METHODS["UO"], METHODS["full_decont"]  # folder names in the help texts
+
+
 def build_init_parser(subparsers) -> None:
     tree = subparsers.add_parser(
         "tree",
-        help="Create a defect folder: relax/ from the inputs, data/ (phonon files), ZFS_AO/ and ZFS_UO/",
+        help=f"Create a defect folder: {RELAX_DIR}/ from the inputs, data/ (phonon files), {_AO.ground_state}/ and "
+        f"{_UO.ground_state}/",
     )
     tree.add_argument("defect", help="defect folder name, e.g. NV_64 (defect name and cell size)")
     tree.add_argument(
@@ -29,13 +33,14 @@ def build_init_parser(subparsers) -> None:
 
     zfs = subparsers.add_parser(
         "zfs",
-        help="Fill a ground-state ZFS folder (ZFS_AO, ZFS_UO or ZFS_full) from a finished relaxation",
+        help=f"Fill a ground-state ZFS folder ({folder_names('ground_state')}) from a finished relaxation",
     )
     zfs.add_argument("relax", type=resolve_path, help="the finished relaxation (CONTCAR, CHGCAR, EIGENVAL, INCAR, ...)")
     zfs.add_argument(
         "--method", choices=CLI_CHOICES, default="all",
-        help="all/AO: ZFS_AO with the full occupations; unpaired/UO: ZFS_UO with only the unpaired orbitals "
-        "occupied; decont: ZFS_full, the full spin decontamination (SCF + one ALGO=None run per spin "
+        help=f"all/AO: {_AO.ground_state} with the full occupations; unpaired/UO: {_UO.ground_state} with only the "
+        f"unpaired orbitals occupied; decont: {_FD.ground_state}, the full spin decontamination (SCF + one ALGO=None "
+        "run per spin "
         "sublevel). Default: all",
     )
     zfs.add_argument("--vasp-binary", type=resolve_path, default=None, help="VASP binary for run_ground_state.sh")
@@ -43,7 +48,8 @@ def build_init_parser(subparsers) -> None:
     zfs.add_argument("--force", action="store_true", help="refill a folder that was already filled")
     zfs.add_argument(
         "--hse", action="store_true",
-        help="HSE06: fill ZFS_AO_HSE, ZFS_UO_HSE or ZFS_FD_HSE instead (beside the PBE folder) with the "
+        help=f"HSE06: fill {_AO.hse_ground_state}, {_UO.hse_ground_state} or {_FD.hse_ground_state} instead (beside "
+        "the PBE folder) with the "
         "hybrid-functional tags in the INCAR (LHFCALC, HFSCREEN = 0.2, AEXX, AGGAX, AGGAC, LASPH, ALGO = All, "
         "PREC = Accurate, PRECFOCK = Fast, NCORE = 1); the HSE06 trees (init pert/convergence --hse) copy them "
         "and keep each run's WAVECAR. Run with a Gamma-only binary, e.g. --vasp-binary .../vasp_gam",
@@ -56,7 +62,8 @@ def build_init_parser(subparsers) -> None:
         help="Create the perturbation trees <order>/pert_<p>/<method>/ (first and second order, or central "
         "differences) from the defect's ground-state ZFS folders, ready to submit",
     )
-    pert.add_argument("defect", type=resolve_path, help="defect folder (holds ZFS_AO/, ZFS_UO/ and data/)")
+    pert.add_argument("defect", type=resolve_path,
+                      help=f"defect folder (holds {_AO.ground_state}/, {_UO.ground_state}/ and data/)")
     pert.add_argument(
         "--pert", type=float, nargs="+", required=True,
         help="perturbation step(s); with the default normalized displacement a Cartesian length in Angstrom that "
@@ -64,8 +71,9 @@ def build_init_parser(subparsers) -> None:
     )
     pert.add_argument(
         "--method", choices=CLI_CHOICES, nargs="+", default=None,
-        help="all/AO: trees from ZFS_AO; unpaired/UO: from ZFS_UO; decont: the full spin decontamination "
-        "(basis full_decont from ZFS_AO, plus ZFS_full). Default: all unpaired",
+        help=f"all/AO: trees {_AO.basis} from {_AO.ground_state}; unpaired/UO: {_UO.basis} from {_UO.ground_state}; "
+        f"decont: the full spin decontamination (basis {_FD.basis} from {_AO.ground_state}, plus {_FD.ground_state}). "
+        "Default: all unpaired",
     )
     add_displacement_args(pert, default="normalized")
     pert.add_argument(
@@ -98,8 +106,9 @@ def build_init_parser(subparsers) -> None:
                       help="cap on the per-job time limit in hours; the array job count is raised until it fits")
     pert.add_argument(
         "--hse", action="store_true",
-        help="HSE06 trees: from ZFS_AO_HSE / ZFS_UO_HSE / ZFS_FD_HSE (spinlabs init zfs --hse) into the bases "
-        "AO_HSE, UO_HSE, FD_HSE (convergence folders convergence_test_<label>_HSE)",
+        help=f"HSE06 trees: from {_AO.hse_ground_state} / {_UO.hse_ground_state} / {_FD.hse_ground_state} (spinlabs "
+        f"init zfs --hse) into the bases {_AO.hse_basis}, {_UO.hse_basis}, {_FD.hse_basis} (convergence folders "
+        f"{_AO.hse_convergence}, {_UO.hse_convergence}, {_FD.hse_convergence})",
     )
     pert.add_argument("--force", action="store_true",
                       help="rebuild existing trees (asks you to type APPROVE, unless -y)")
@@ -110,13 +119,15 @@ def build_init_parser(subparsers) -> None:
     conv = subparsers.add_parser(
         "convergence",
         help="Pick a varied set of phonon modes (IPR, irrep, frequency, nearness to the defect), show them and, "
-        "once confirmed, create the step-size convergence folders convergence_test_<method>/",
+        f"once confirmed, create the step-size convergence folders ({folder_names('convergence')})",
     )
-    conv.add_argument("defect", type=resolve_path, help="defect folder (holds ZFS_AO/, ZFS_UO/ and data/)")
+    conv.add_argument("defect", type=resolve_path,
+                      help=f"defect folder (holds {_AO.ground_state}/, {_UO.ground_state}/ and data/)")
     conv.add_argument(
         "--method", choices=CLI_CHOICES, nargs="+", default=None,
-        help="all/AO: convergence_test_AO from ZFS_AO; unpaired/UO: convergence_test_UO from ZFS_UO; decont: "
-        "convergence_test_decont, the full spin decontamination (plus ZFS_full). Default: all unpaired",
+        help=f"all/AO: {_AO.convergence} from {_AO.ground_state}; unpaired/UO: {_UO.convergence} from "
+        f"{_UO.ground_state}; decont: {_FD.convergence}, the full spin decontamination (plus {_FD.ground_state}). "
+        "Default: all unpaired",
     )
     pick = conv.add_mutually_exclusive_group()
     pick.add_argument("-n", "--n-modes", type=int, default=DEFAULT_N_MODES,
@@ -140,8 +151,8 @@ def build_init_parser(subparsers) -> None:
     conv.add_argument("--max-hours", type=float, default=None, help="cap on the per-job time limit in hours")
     conv.add_argument(
         "--hse", action="store_true",
-        help="HSE06: from ZFS_AO_HSE / ZFS_UO_HSE / ZFS_FD_HSE (spinlabs init zfs --hse) into "
-        "convergence_test_AO_HSE / _UO_HSE / _FD_HSE",
+        help=f"HSE06: from {_AO.hse_ground_state} / {_UO.hse_ground_state} / {_FD.hse_ground_state} (spinlabs init "
+        f"zfs --hse) into {_AO.hse_convergence} / {_UO.hse_convergence} / {_FD.hse_convergence}",
     )
     conv.add_argument("--force", action="store_true", help="rebuild existing convergence folders")
     conv.add_argument("-y", "--yes", action="store_true", help="create the runs without asking")
@@ -156,7 +167,8 @@ def _run_tree(args: argparse.Namespace) -> None:
         out = init_tree(args.defect, args.inputs, parent=args.output, force=args.force)
     except (FileNotFoundError, FileExistsError) as error:
         raise SystemExit(f"error: {error}")
-    print(f"created {out}; relax in {out / 'relax'}, then: spinlabs init zfs {out / 'relax'} --method all|unpaired|decont")
+    relax = out / RELAX_DIR  # where init_tree put the relaxation inputs
+    print(f"created {out}; relax in {relax}, then: spinlabs init zfs {relax} --method all|unpaired|decont")
 
 
 def _run_zfs(args: argparse.Namespace) -> None:
@@ -272,7 +284,7 @@ def _run_convergence(args: argparse.Namespace) -> None:
         print("no runs created")
         return
 
-    vasp_binary = args.vasp_binary or defect_vasp_binary(out)
+    vasp_binary = args.vasp_binary or defect_vasp_binary(out, hse=args.hse)
     common = dict(displacement=displacement, array_jobs=args.array_jobs, max_hours=args.max_hours,
                   vasp_binary=vasp_binary, force=args.force, hse=args.hse)
     try:

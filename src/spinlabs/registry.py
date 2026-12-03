@@ -484,6 +484,28 @@ def _functional_clause(functional: str | None) -> tuple[str, list[object]]:
     return " AND functional = ?", [name]
 
 
+def _normalize_functional(name: str) -> str:
+    from spinlabs.methods import normalize_functional
+
+    return normalize_functional(name)
+
+
+def run_functional(conn: sqlite3.Connection, zfs_files: str | list | None) -> str:
+    """The functional (PBE, HSE06) of a run: that of the registered packages it analysed (``zfs_files``, the
+    runs table's JSON list); PBE when none is registered (runs and packages from before the functional key)."""
+    from spinlabs.methods import FUNCTIONAL_PBE
+
+    try:
+        paths = json.loads(zfs_files) if isinstance(zfs_files, str) else list(zfs_files or [])
+    except (TypeError, json.JSONDecodeError):
+        paths = []
+    for path in paths:
+        info = package_info(conn, path)
+        if info is not None and info.get("functional"):
+            return str(info["functional"])
+    return FUNCTIONAL_PBE
+
+
 def find_sublevel_sets(
     conn: sqlite3.Connection,
     *,
@@ -673,8 +695,12 @@ def find_runs(
     *,
     latest: bool = False,
     output_root: str | Path | None = None,
+    functional: str | None = "PBE",
 ) -> list[Path]:
     """Run directories of completed runs matching ``filters``.
+
+    ``functional``: PBE (default), HSE06 or ANY_FUNCTIONAL. A run has the functional of the packages it
+    analysed (:func:`run_functional`); a PBE and an HSE06 run are never versions of one configuration.
 
     Replaces ``runs_index.csv``: the ``runs`` table is the index. Filter
     fields are the ``runs`` table columns (``defect``, ``cell``, ``order``,
@@ -689,7 +715,7 @@ def find_runs(
     matches when every requested order is present (``--order 1`` matches
     ``[1]`` and ``[1, 2]`` runs, ``--order 1 2`` matches only combined runs).
 
-    With ``latest`` one run per configuration (defect, cell, method, pert) is
+    With ``latest`` one run per configuration (defect, cell, method, pert, functional) is
     returned: the one with the most perturbation orders, and among those the
     most recent (by ``started_at``; :func:`more_complete`), so a query spanning
     several configurations yields one run of each and a first-order-only run
@@ -768,7 +794,7 @@ def find_runs(
         return f'"{column}" = ?', [value]
 
     group_columns = [c for c in ("defect", "cell", "method", "pert") if c in columns]
-    select = ", ".join(['"run_dir"', '"order"'] + [f'"{c}"' for c in group_columns])
+    select = ", ".join(['"run_dir"', '"order"', '"zfs_files"'] + [f'"{c}"' for c in group_columns])
     sql = f"SELECT {select} FROM runs WHERE status = 'done'"
     params: list[object] = []
     for column, values in by_column.items():
@@ -776,7 +802,12 @@ def find_runs(
         sql += " AND (" + " OR ".join(c for c, _ in parts) + ")"
         params.extend(p for _, ps in parts for p in ps)
     sql += " ORDER BY started_at, id"
-    rows = conn.execute(sql, params).fetchall()
+    wanted_functional = None if functional in (None, ANY_FUNCTIONAL) else _normalize_functional(functional)
+    rows = []
+    for run_dir, order, zfs_files, *config in conn.execute(sql, params).fetchall():
+        name = run_functional(conn, zfs_files)
+        if wanted_functional is None or name == wanted_functional:
+            rows.append((run_dir, order, *config, name))
     if latest:
         # Rows are oldest first, so the last row per configuration is the
         # newest (ties broken by the higher, later-registered id). The pop

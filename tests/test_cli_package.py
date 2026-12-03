@@ -56,12 +56,15 @@ def _make_args(tmp_path, orders="first,second", pert=None, yes=True, scan=False)
     )
 
 
-def _tree(tmp_path, orders=("first", "second"), perts=(0.025,)):
+def _tree(tmp_path, orders=("first", "second"), perts=(0.025,), bases=("all_bands", "defect_band_approx")):
+    """NV_512 pert folders, each with the AO and UO trees (legacy names): a dataset is a pert folder holding
+    the method's tree."""
     for o in orders:
         for p in perts:
-            outcar = tmp_path / "NV_512" / f"{o}_order" / f"pert_{p:g}" / "defect_band_approx" / "OUTCAR"
-            outcar.parent.mkdir(parents=True, exist_ok=True)
-            outcar.touch()
+            for basis in bases:
+                outcar = tmp_path / "NV_512" / f"{o}_order" / f"pert_{p:g}" / basis / "OUTCAR"
+                outcar.parent.mkdir(parents=True, exist_ok=True)
+                outcar.touch()
 
 
 def _patch(side_effect=_raw):
@@ -339,8 +342,9 @@ def test_multiple_folders_and_methods(tmp_path, monkeypatch):
     db = _registry(monkeypatch, tmp_path)
     clv = tmp_path / "ClV_128"
     clv.mkdir()
-    (clv / "first_order" / "pert_0.025" / "defect_band_approx").mkdir(parents=True)
-    (clv / "first_order" / "pert_0.025" / "defect_band_approx" / "OUTCAR").touch()
+    for basis in ("all_bands", "defect_band_approx"):
+        (clv / "first_order" / "pert_0.025" / basis).mkdir(parents=True)
+        (clv / "first_order" / "pert_0.025" / basis / "OUTCAR").touch()
     args = _make_args(tmp_path)
     args.defect_folder = [tmp_path / "NV_512", clv]
     args.method = ["all", "approx"]

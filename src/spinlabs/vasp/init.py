@@ -155,5 +155,5 @@ def init_zfs(
         dst, defect.name, "ground_state" if key == "full_decont" else f"ground_state_{key}", seconds,
         vasp_binary=resolve_path(vasp_binary) if vasp_binary else None, max_hours=max_hours,
     )
-    LOGGER.info(f"{dst} ready: submit with: cd {dst} && sh run_ground_state.sh")
+    LOGGER.info(f"{dst} ready: submit with: cd {dst} && sh {GROUND_STATE_SCRIPT}")
     return []

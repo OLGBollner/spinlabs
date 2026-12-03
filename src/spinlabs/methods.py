@@ -178,6 +178,21 @@ def is_hse_folder(name: str) -> bool:
     return str(name).endswith(HSE_SUFFIX)
 
 
+def folder_names(kind: str, methods: tuple[str, ...] | None = None, legacy: bool = False) -> str:
+    """The folder names of ``kind`` ("ground_state", "basis" or "convergence") for help texts and messages, e.g.
+    "ZFS_AO / ZFS_UO / ZFS_full (HSE06: ZFS_AO_HSE / ZFS_UO_HSE / ZFS_FD_HSE)", taken from METHODS so a text never
+    names a folder that the code does not read. ``methods`` limits it to those METHODS keys; ``legacy`` adds the
+    legacy names the code still accepts."""
+    chosen = [METHODS[k] for k in (methods or METHODS)]
+    pbe = [getattr(m, kind) for m in chosen]
+    old = [name for m in chosen for name in getattr(m, f"legacy_{kind}", ())] if legacy else []
+    hse = [getattr(m, f"hse_{kind}") for m in chosen]
+    text = " / ".join(pbe)
+    if old:
+        text += f" (legacy: {' / '.join(old)})"
+    return f"{text} (HSE06: {' / '.join(hse)})"
+
+
 def relax_dir(defect: str | Path) -> Path:
     """<defect>/relax, or the legacy relaxation_data that exists."""
     return _existing(Path(defect), (RELAX_DIR, *LEGACY_RELAX_DIRS))

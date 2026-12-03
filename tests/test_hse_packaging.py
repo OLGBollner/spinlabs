@@ -102,6 +102,20 @@ def test_functional_option_packages_one_of_the_two(tmp_path, monkeypatch, functi
     assert [p.parent.parent.name for p in (tmp_path / "data").rglob("*.npz")] == [folder]
 
 
+def test_the_pbe_scan_skips_pert_folders_with_only_an_hse_tree(tmp_path, monkeypatch, caplog):
+    defect = _trees(tmp_path)
+    for order in ("first", "second"):  # pert_0.1 holds only HSE06 trees
+        inp = defect / f"{order}_order" / "pert_0.1" / "AO_HSE" / "input"
+        inp.mkdir(parents=True)
+        (inp / "INCAR").write_text(hse_incar("ENCUT = 520\n"))
+    _registry(monkeypatch, tmp_path)
+    with patch("spinlabs.cli.package.parse_zfs_simulation_dataset", side_effect=_parse):
+        _run(_args(tmp_path))
+    assert "AO first order: 1 perturbation scale(s) 0.025" in caplog.text  # PBE: pert_0.025 only
+    assert "AO HSE06 first order: 2 perturbation scale(s) 0.025 0.1" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING" and "0.1" in r.getMessage()]  # no PBE pert 0.1
+
+
 def test_an_hse_tree_with_a_pbe_incar_is_not_packaged(tmp_path, monkeypatch, caplog):
     _trees(tmp_path, hse_incar_text="ENCUT = 520\n")  # AO_HSE trees without the hybrid tags
     _registry(monkeypatch, tmp_path)
@@ -162,3 +176,23 @@ def test_register_only_reads_the_functional(tmp_path, monkeypatch):
     _run(argparse.Namespace(register_only=tmp_path / "data"))
     rows = sqlite3.connect(db).execute("SELECT calc_method, functional FROM files ORDER BY path").fetchall()
     assert rows == [("AO", "PBE"), ("AO", "HSE06")]
+
+
+@pytest.mark.parametrize("folder, hse", [("convergence_test_decont", False), ("convergence_test_FD_HSE", True)])
+def test_the_ignored_ground_state_warning_names_the_folder_the_d0_is_read_from(tmp_path, monkeypatch, caplog, folder,
+                                                                                hse):
+    from spinlabs.cli.package import _scan_conv
+    from spinlabs.methods import ground_state_dir
+
+    defect = tmp_path / "NV_512"
+    root = defect / folder
+    (root / "input" / "sublevels" / "ms1").mkdir(parents=True)
+    _registry(monkeypatch, tmp_path)
+    args = argparse.Namespace(ground_state=tmp_path / "other" / "OUTCAR")
+    try:
+        _scan_conv(args, defect, root)
+    except Exception:  # noqa: BLE001 -- no runs here; only the warning before the scan matters
+        pass
+    ground = ground_state_dir(defect, "full_decont", hse=hse)
+    assert f"each sublevel's d0 is {ground}/<sublevel>/OUTCAR" in caplog.text
+    assert ground.name == ("ZFS_FD_HSE" if hse else "ZFS_full")

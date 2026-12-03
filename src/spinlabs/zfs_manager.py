@@ -870,7 +870,9 @@ class ZFSManager:
             return d2D
         mirrors, s = table
         both = np.minimum(np.abs(s[i]), np.abs(s[j]))
-        k = int(np.argmax(both))
+        if not np.isfinite(both).any():  # a zero eigenvector has no overlaps (NaN): no parity to project by
+            return d2D
+        k = int(np.nanargmax(both))
         if both[k] < MIRROR_MIN_OVERLAP_PAIR:
             return d2D
         parity = float(np.sign(s[i, k]) * np.sign(s[j, k]))

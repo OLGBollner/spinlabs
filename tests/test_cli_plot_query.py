@@ -411,3 +411,23 @@ def test_plot_convergence_query_errors(conv_files, monkeypatch, tmp_path):
         _plot_conv(monkeypatch, ["--query", "--defect", "NV", "-m", "1", "-o", str(tmp_path / "x.png")])
     with pytest.raises(SystemExit, match="provide npz paths"):
         _plot_conv(monkeypatch, [])
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([], "PBE"), (["--functional", "hse"], "HSE06"),
+                                                 (["--functional", "any"], registry.ANY_FUNCTIONAL)])
+def test_functional_reaches_every_registry_query(argv, expected, monkeypatch):
+    """--functional (default PBE) selects the functional of run --query and the plot queries' data."""
+    from spinlabs.cli import build_parser
+
+    seen = []
+    record = lambda *a, **kw: seen.append(kw.get("functional")) or []  # noqa: E731
+    monkeypatch.setattr(cli_plot, "find_runs", record)
+    monkeypatch.setattr(cli_plot, "find_convergence", record)
+    monkeypatch.setattr(registry, "find_packaged", record)  # run --query imports it when it runs
+    for command in (["plot", "t1", "--query"], ["plot", "convergence", "--query"], ["run", "--query"]):
+        args = build_parser().parse_args(command + argv)
+        try:
+            args.func(args)
+        except SystemExit:  # nothing found: some commands stop, some report it and return
+            pass
+    assert seen == [expected] * 3

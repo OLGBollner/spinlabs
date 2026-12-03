@@ -6,17 +6,18 @@ from spinlabs.cli import main
 from spinlabs.registry import ensure_db, finish_run, register_file, register_run
 
 
-def _package(conn, tmp_path, date: str, orders=(1, 2)):
-    path = tmp_path / "data" / "NV_512" / "pert_0.025" / "all_bands" / date / "NV_512_raw_zfs_data_all_bands_12d.npz"
+def _package(conn, tmp_path, date: str, orders=(1, 2), functional=None):
+    basis = "all_bands_HSE" if functional else "all_bands"
+    path = tmp_path / "data" / "NV_512" / "pert_0.025" / basis / date / "NV_512_raw_zfs_data_all_bands_12d.npz"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"x")
     register_file(conn, path, "packaged_zfs", defect="NV", cell_size=512, calc_method="all_bands",
-                  pert_order=list(orders), pert_scale=0.025)
+                  pert_order=list(orders), pert_scale=0.025, functional=functional)
     return path
 
 
 def _run(conn, tmp_path, name: str, package, started: str):
-    run_dir = tmp_path / "runs" / "NV_512" / "pert_0.025" / "all_bands" / name
+    run_dir = tmp_path / "runs" / "NV_512" / "pert_0.025" / package.parent.parent.name / name
     run_dir.mkdir(parents=True)
     run_id = register_run(conn, run_dir=run_dir, zfs_files=[str(package)], defect="NV", cell=512,
                           method="all_bands", order=[1, 2], pert=0.025, git_hash="abc1234")
@@ -67,3 +68,25 @@ def test_unregistered_package_on_disk_is_reported(tmp_path, capsys, monkeypatch)
     assert f"spinlabs package --register-only {tmp_path / 'data' / 'NV_512'}" in out
     main(["list", "--package", "--defect", "ClV"])
     assert "not in the registry" not in capsys.readouterr().out
+
+
+def test_hse06_packages_and_runs_are_listed_apart_from_pbe(tmp_path, capsys, monkeypatch):
+    from spinlabs.registry import ANY_FUNCTIONAL, find_runs
+
+    monkeypatch.chdir(tmp_path)
+    conn = ensure_db()
+    pbe = _package(conn, tmp_path, "20261015")
+    hse = _package(conn, tmp_path, "20261016", functional="HSE06")  # newer: must not count as a PBE version
+    pbe_run = _run(conn, tmp_path, "20261015_120000", pbe, "2026-10-15T10:00:00+00:00")
+    hse_run = _run(conn, tmp_path, "20261016_120000", hse, "2026-10-16T10:00:00+00:00")
+    assert find_runs(conn, latest=True) == [pbe_run]
+    assert find_runs(conn, latest=True, functional="HSE06") == [hse_run]
+    assert sorted(find_runs(conn, latest=True, functional=ANY_FUNCTIONAL)) == sorted([pbe_run, hse_run])
+    main(["list"])
+    out = capsys.readouterr().out
+    rows = [line.split() for line in out.splitlines() if line.strip().startswith("NV_512")]
+    packages, runs = rows[:2], rows[2:]
+    assert sorted(r[1:3] for r in packages) == [["AO", "0.025"], ["AO", "HSE06"]]
+    assert all("older" not in " ".join(r) for r in packages) and "OLDER" not in out  # one version each
+    assert sorted(r[1:3] for r in runs) == [["AO", "0.025"], ["AO", "HSE06"]]
+    assert out.count("newest package") == 2

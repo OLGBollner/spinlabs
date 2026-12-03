@@ -5,7 +5,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from spinlabs.cli import add_verbosity_args
+from spinlabs.cli import add_functional_query_arg, add_verbosity_args, query_functional
 from spinlabs.methods import CLI_CHOICES, METHODS, normalize_calc_method
 from spinlabs.convergence import SNR_TARGET, TRUNC_TOL, plot_pert_convergence, read_conv_metadata
 from spinlabs.convergence_summary import WEAK_FRACTION, plot_convergence_summary
@@ -128,6 +128,7 @@ def _run_convergence(args: argparse.Namespace) -> None:
             cell_sizes=args.cell_size or [],
             calc_methods=[normalize_calc_method(m) for m in args.method or []],
             latest=args.latest,
+            functional=query_functional(args),
         )
         if not files:
             raise SystemExit("error: no convergence files in the registry match the query")
@@ -242,7 +243,8 @@ def _resolve_query_runs(args: argparse.Namespace) -> list[Path]:
     if _explicit_inputs(args):
         raise SystemExit("error: pass either explicit run paths or --query, not both")
     conn = ensure_db()
-    dirs = find_runs(conn, _query_filters(args), latest=args.latest, output_root=args.output_root)
+    dirs = find_runs(conn, _query_filters(args), latest=args.latest, output_root=args.output_root,
+                     functional=query_functional(args))
     if not dirs:
         raise SystemExit("error: no completed runs in the registry match the query")
     return dirs
@@ -323,6 +325,7 @@ def _add_query_args(parser: argparse.ArgumentParser, runs: bool = True) -> None:
         if runs
         else "Plot the convergence files in the registry ('package --conv') matching --defect/--cell-size/--method",
     )
+    add_functional_query_arg(parser)
     parser.add_argument("--defect", nargs="+", help="Filter by defect name(s) (e.g. NV ClV)")
     parser.add_argument("--cell-size", nargs="+", type=int, help="Filter by supercell size(s) (e.g. 64 128)")
     parser.add_argument(

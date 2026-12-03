@@ -298,3 +298,13 @@ def test_nv512_subset_e_modes_are_mirror_adapted():
     e = np.isin(labels, ["Ex", "Ey"])
     assert e.any()
     assert np.allclose(np.abs(chi[e]), 1.0, atol=1e-3)
+
+
+def test_a_pair_with_a_zero_eigenvector_is_left_as_it_is(pair_manager):
+    # mirror_overlaps gives NaN overlaps for a zero eigenvector: no parity, so no projection (and no NaN)
+    s = pair_manager._mirror_overlap[1].copy()
+    s[3] = np.nan
+    pair_manager._mirror_overlap = (pair_manager._mirror_overlap[0], s)
+    d2D = (ODD + EVEN) * MHZ
+    out = pair_manager._mirror_project_pair(1, 3, d2D)
+    assert np.array_equal(out, d2D) and pair_manager.mirror_projected_pairs == []

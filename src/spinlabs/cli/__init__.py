@@ -8,6 +8,24 @@ import argparse
 from spinlabs.logging_utils import configure_logging
 
 
+QUERY_FUNCTIONALS = {"pbe": "PBE", "hse": "HSE06", "any": "any"}  # --functional -> registry functional
+
+
+def add_functional_query_arg(parser) -> None:
+    """``--functional pbe|hse|any`` for a registry query: which functional's data it finds (default PBE, never
+    PBE and HSE06 mixed unless asked for with ``any``)."""
+    parser.add_argument(
+        "--functional", choices=tuple(QUERY_FUNCTIONALS), default="pbe",
+        help="With --query: the PBE (default) or the HSE06 data, or both (any); PBE and HSE06 data of one "
+        "configuration are separate datasets",
+    )
+
+
+def query_functional(args) -> str:
+    """The registry functional (PBE, HSE06 or registry.ANY_FUNCTIONAL) of a parsed ``--functional``."""
+    return QUERY_FUNCTIONALS[getattr(args, "functional", None) or "pbe"]
+
+
 def add_verbosity_args(parser: argparse.ArgumentParser) -> None:
     """Add the shared ``-v``/``-q`` console logging flags to a subcommand."""
     parser.add_argument(

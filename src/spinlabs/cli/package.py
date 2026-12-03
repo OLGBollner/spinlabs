@@ -31,6 +31,8 @@ from spinlabs.decont import high_spin
 from spinlabs.parsers import decont_sublevels, parse_decont_dataset, parse_zfs_simulation_dataset, split_defect_folder_name
 from spinlabs.methods import (
     CLI_CHOICES,
+    HSE_SUFFIX,
+    folder_names,
     FUNCTIONAL_HSE,
     FUNCTIONAL_PBE,
     METHODS,
@@ -49,7 +51,7 @@ from spinlabs.vasp.settings import (
     tree_settings,
 )
 from spinlabs.vasp.slurm_logs import summarize
-from spinlabs.vasp.trees import DECONT_GROUND_STATE, default_phonon
+from spinlabs.vasp.trees import default_phonon
 from spinlabs.vasp.verify import unfinished_runs
 
 from spinlabs.logging_utils import get_logger
@@ -64,7 +66,8 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         type=resolve_path,
         nargs="+",
         metavar="FOLDER",
-        help="Root folder(s) for one defect each, e.g. ../NV_512 ../ClV_128. With --conv: exactly one folder containing runs/.",
+        help="Root folder(s) for one defect each, e.g. ../NV_512 ../ClV_128. With --conv: exactly one defect folder; "
+        f"its convergence folders ({folder_names('convergence')}) hold the runs/.",
     )
     parser.add_argument(
         "--register-only",
@@ -77,7 +80,7 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         "--conv",
         action="store_true",
         help="Package convergence runs (runs/<mode>_pert_<p>/OUTCAR) into one npz instead of raw simulation folders. "
-        "A full-decontamination folder (convergence_test_decont) gives one npz per spin sublevel "
+        f"A full-decontamination folder ({folder_names('convergence', ('full_decont',))}) gives one npz per spin sublevel "
         "(runs/<mode>_pert_<p>/<sublevel>/OUTCAR), in one folder.",
     )
     parser.add_argument(
@@ -89,10 +92,10 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         metavar="OUTCAR",
         help=(
             "With --conv: ground-state OUTCAR; its ZFS tensor is stored as 'd0' (the Q=0 point) in the npz. "
-            "Flag without a path: auto-discover the method's <defect-folder>/ZFS_AO/OUTCAR or ZFS_UO/OUTCAR "
-            "(or the legacy ZFS_hyp / ZFS_occup). "
-            "Ignored for a full-decontamination folder: each sublevel's d0 is always "
-            "<defect-folder>/ZFS_full/<sublevel>/OUTCAR."
+            "Flag without a path: auto-discover the OUTCAR of the method's ground-state folder in <defect-folder>: "
+            f"{folder_names('ground_state', ('AO', 'UO'), legacy=True)}. "
+            "Ignored for a full-decontamination folder: each sublevel's d0 is always <defect-folder>/<ground state>/"
+            f"<sublevel>/OUTCAR, ground state {folder_names('ground_state', ('full_decont',))}."
         ),
     )
     parser.add_argument(
@@ -123,7 +126,8 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="METHOD",
         help="ZFS calculation method(s) to package: all/AO, unpaired/UO and/or decont (full spin decontamination: one "
-        "file per spin sublevel in one folder, each with its ground state from <defect-folder>/ZFS_full/<sublevel>; "
+        "file per spin sublevel in one folder, each with its ground state from <defect-folder>/<ground state>/<sublevel>, "
+        f"ground state {folder_names('ground_state', ('full_decont',))}; "
         "only runs with a ZFS tensor in every sublevel). Default: every method the defect has trees for.",
     )
     parser.add_argument(
@@ -131,8 +135,10 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         choices=("pbe", "hse"),
         default=None,
         help="Package only the PBE or only the HSE06 data. HSE06 trees, ground states and convergence folders are "
-        "the <...>_HSE folders (AO_HSE, ZFS_AO_HSE, convergence_test_AO_HSE, ...; spinlabs init --hse); their "
-        "packages go to <method>_HSE/ and are registered as HSE06. Default: every one found.",
+        f"the <...>{HSE_SUFFIX} folders ({folder_names('basis')}; {folder_names('ground_state')}; "
+        f"{folder_names('convergence')}; spinlabs init --hse); their "
+        f"packages go to {' / '.join(m.hse_basis for m in METHODS.values())} (by method) and are registered as HSE06. "
+        "Default: every one found.",
     )
     parser.add_argument(
         "--no-mass-weighted",
@@ -168,7 +174,7 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
 _ORDER_DIRS = {"first": "first_order", "second": "second_order"}
 def _methods_for(defect_folder: Path, requested: list[str] | None, functional: str | None = None) -> list[tuple[str, bool]]:
     """(method, hse) pairs to package: the requested methods, else every one the defect has a tree for (its
-    basis folder under the new or a legacy name, or its HSE06 basis <label>_HSE). ``functional`` (pbe, hse)
+    basis folder under the new or a legacy name, or its HSE06 basis METHODS[...].hse_basis). ``functional`` (pbe, hse)
     keeps one of the two. A requested method without any tree, and a defect without trees, still give
     (AO, UO) entries of the wanted functional, so the scan says what is missing."""
     hse_values = {None: (False, True), "pbe": (False,), "hse": (True,)}[functional]
@@ -313,7 +319,7 @@ class _Scanned(NamedTuple):
     phonon: Path | None = None
     # Whether that spectrum is mirror-aligned; saved as the packaged files' aligned tag (None: not known)
     aligned: bool | None = None
-    # Functional of the trees (spinlabs.methods.normalize_functional): HSE06 for the <label>_HSE trees
+    # Functional of the trees (spinlabs.methods.normalize_functional): HSE06 for the METHODS[...].hse_basis trees
     functional: str = FUNCTIONAL_PBE
 
     @property
@@ -426,8 +432,8 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
         calc_method = normalize_calc_method(method)
         label = f"{calc_method} {FUNCTIONAL_HSE}" if hse else calc_method
         functional = FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE
-        # an HSE06 dataset is the pert folders that hold its <label>_HSE tree
-        datasets = {o: {p: d for p, d in _collect(o).items() if not hse or basis_dir(d, calc_method, hse=True).is_dir()}
+        # a dataset is the pert folders that hold its tree of this functional (basis_dir with hse)
+        datasets = {o: {p: d for p, d in _collect(o).items() if basis_dir(d, calc_method, hse=hse).is_dir()}
                     for o in orders}
         for o in orders:
             scales = " ".join(f"{p:g}" for p in datasets[o])
@@ -464,8 +470,8 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
                 minus_dir = _minus_folder(pert_scale)
                 if minus_dir is None:
                     LOGGER.warning(
-                        f"{defect_folder.name} {label} pert {pert_scale:g}: --central but no "
-                        f"{_ORDER_DIRS['first']}/pert_-{pert_scale:g} folder with the -Q runs; skipped"
+                        f"{defect_folder.name} {label} pert {pert_scale:g}: --central but no pert_-{pert_scale:g} "
+                        f"folder with the -Q runs in {defect_folder / _ORDER_DIRS['first']}; skipped"
                     )
                     continue
                 minus = parse_zfs_simulation_dataset(sim_folder=minus_dir, order=1, calc_method=method, verbose=True,
@@ -543,7 +549,6 @@ def _scan_decont(
     (``hse``: the HSE06 trees FD_HSE with their ground state ZFS_FD_HSE)."""
     defect, cell_size = split_defect_folder_name(defect_folder.name)
     ground = _ground_state_settings(defect_folder, "full_decont", hse=hse)
-    basis = METHODS["full_decont"].hse_basis if hse else "full_decont"  # the tree folder in each pert_<p>
     functional = FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE
     found = []
     for pert_scale in pert_scales:
@@ -564,22 +569,27 @@ def _scan_decont(
         try:
             for o in orders:
                 folder = datasets[o].get(pert_scale)
-                if folder is None or not (folder / basis).is_dir():
+                if folder is None or not basis_dir(folder, "full_decont", hse=hse).is_dir():
                     continue
                 sets = merge(sets, parse_decont_dataset(folder, order=_ORDER_NUM[o], verbose=True, hse=hse))
-                bases.append(folder / basis)
-                _note_tree(folder / basis, _ORDER_DIRS[o], trees, weighting, phonons)
+                bases.append(basis_dir(folder, "full_decont", hse=hse))
+                _note_tree(bases[-1], _ORDER_DIRS[o], trees, weighting, phonons)
             if central and sets is not None:
                 minus_dir = minus_folder(pert_scale)
-                if minus_dir is None or not (minus_dir / basis).is_dir():
-                    LOGGER.warning(f"{name}: --central but no first_order/pert_-{pert_scale:g}/{basis}; skipped")
+                if minus_dir is None:
+                    LOGGER.warning(f"{name}: --central but no pert_-{pert_scale:g} folder with the -Q runs in "
+                                   f"{defect_folder / _ORDER_DIRS['first']}; skipped")
+                    continue
+                if not basis_dir(minus_dir, "full_decont", hse=hse).is_dir():
+                    LOGGER.warning(f"{name}: --central but no -Q tree {basis_dir(minus_dir, 'full_decont', hse=hse)}; "
+                                   "skipped")
                     continue
                 minus = parse_decont_dataset(minus_dir, order=1, verbose=True, hse=hse)
                 if set(minus) != set(sets):
                     raise ValueError(f"the -Q tree has spin sublevels {sorted(minus)}, the +Q tree {sorted(sets)}")
                 sets = {lv: sets[lv].with_minus(minus[lv]) for lv in sets}
-                bases.append(minus_dir / basis)
-                _note_tree(minus_dir / basis, "first_order_minus", trees, weighting, phonons)
+                bases.append(basis_dir(minus_dir, "full_decont", hse=hse))
+                _note_tree(bases[-1], "first_order_minus", trees, weighting, phonons)
         except ValueError as error:
             LOGGER.warning(f"{name}: {error}; skipped")
             continue
@@ -830,8 +840,8 @@ def _print_shape_flags(scanned: list[_Scanned], phonons: dict[tuple[str, int], P
 
 
 def _save_raw(scanned: list[_Scanned], output_root: Path, cli_unweighted: bool = False) -> None:
-    """Write each scanned dataset to <output_root>/<defect>_<cell>/pert_<p>/<method>/<date>/ (HSE06:
-    <method>_HSE, e.g. AO_HSE, FD_HSE) and register it with its functional."""
+    """Write each scanned dataset to <output_root>/<defect>_<cell>/pert_<p>/<method folder>/<date>/ (the method key,
+    or its METHODS hse_basis for HSE06) and register it with its functional."""
     date_dir = date.today().strftime("%Y%m%d")
     for s in scanned:
         method_folder = METHODS[s.calc_method].hse_basis if s.is_hse else s.calc_method
@@ -990,7 +1000,7 @@ def _register_conv(conn, npz_path: Path, data) -> bool:
     method = meta.get("method") or _conv_method(meta.get("method_key") or suffix)
     calc_method = normalize_calc_method(method) if method else None
     sublevel = meta.get("spin_sublevel") or (str(data["spin_sublevel"]) if "spin_sublevel" in data.files else None)
-    # the metadata's functional, else the folder suffix (convergence_test_<label>_HSE packs from before the key)
+    # the metadata's functional, else the folder suffix (HSE06 convergence packs from before the key)
     functional = meta.get("functional") or (FUNCTIONAL_HSE if is_hse_folder(meta.get("method_key") or suffix) else None)
     register_file(
         conn, npz_path, SUBLEVEL_KINDS["convergence"] if sublevel else "convergence", defect=defect,
@@ -1044,7 +1054,7 @@ def _run_conv(args: argparse.Namespace, defect_folder: Path) -> None:
         LOGGER.warning("--no-mass-weighted is ignored with --conv")
     conv_roots = sorted(p for p in defect_folder.glob("convergence*") if p.is_dir())
     functional = getattr(args, "functional", None)
-    if functional is not None:  # HSE06 folders are convergence_test_<label>_HSE
+    if functional is not None:  # HSE06 folders are METHODS[...].hse_convergence
         conv_roots = [p for p in conv_roots if is_hse_folder(p.name) == (functional == "hse")]
     if not conv_roots:
         raise SystemExit(f"No convergence* folders found under {defect_folder}"
@@ -1109,7 +1119,7 @@ class _ConvScanned(NamedTuple):
     scan: ConvergenceScan
     vasp_settings: dict
     spin_sublevel: str | None = None  # full spin decontamination: one file per sublevel
-    functional: str = FUNCTIONAL_PBE  # HSE06 for the convergence_test_<label>_HSE folders
+    functional: str = FUNCTIONAL_PBE  # HSE06 for the METHODS[...].hse_convergence folders
 
     @property
     def is_hse(self) -> bool:
@@ -1120,23 +1130,25 @@ def _scan_conv(args: argparse.Namespace, defect_folder: Path, root: Path) -> lis
     """Parse one convergence* folder and check its settings against the ground state; empty if it has no runs.
 
     A full-decontamination folder (input/sublevels/) gives one entry per spin sublevel, each with
-    its d0 from the defect's ZFS_full/<sublevel>/OUTCAR.
+    its d0 from <ground>/<sublevel>/OUTCAR, ground = ground_state_dir(defect, "full_decont", hse) (the
+    folder's functional).
     """
     section(LOGGER, f"Scan convergence folder {defect_folder.name}/{root.name}")
     suffix = re.sub(r"^convergence[._-]*", "", root.name).lstrip("_-") or "conv"
-    hse = is_hse_folder(root.name)  # convergence_test_<label>_HSE
+    hse = is_hse_folder(root.name)  # METHODS[...].hse_convergence (HSE_SUFFIX)
     problem = _functional_problem([root], hse)
     if problem:
         LOGGER.error(f"{defect_folder.name}/{root.name}: {problem}; not packaged")
         return []
     sublevels = decont_sublevels(root)
     if sublevels:
+        ground_dir = ground_state_dir(defect_folder, "full_decont", hse=hse)  # where each sublevel's d0 is read
         if getattr(args, "ground_state", None) not in (None, _GS_AUTO):
             LOGGER.warning(
                 f"{root.name}: --ground-state {args.ground_state} ignored; each sublevel's d0 is "
-                f"{defect_folder.name}/ZFS_full/<sublevel>/OUTCAR"
+                f"{ground_dir}/<sublevel>/OUTCAR"
             )
-        return _scan_conv_decont(defect_folder, root, suffix, sublevels, hse=hse)
+        return _scan_conv_decont(defect_folder, root, suffix, sublevels, ground_dir, hse=hse)
     method = _conv_method(suffix)
     calc_method = method
     defect, cell = split_defect_folder_name(defect_folder.name)
@@ -1181,16 +1193,15 @@ def _pair_conv_phonon(defect_folder: Path, root: Path, scans: list[ConvergenceSc
     return True
 
 
-def _scan_conv_decont(defect_folder: Path, root: Path, suffix: str, sublevels: list[str],
+def _scan_conv_decont(defect_folder: Path, root: Path, suffix: str, sublevels: list[str], ground_dir: Path,
                       hse: bool = False) -> list[_ConvScanned]:
-    """One _ConvScanned per spin sublevel of a full-decontamination convergence folder (``hse``: d0 from
-    ZFS_FD_HSE/<sublevel>/OUTCAR).
+    """One _ConvScanned per spin sublevel of a full-decontamination convergence folder, each with its d0 from
+    ``ground_dir``/<sublevel>/OUTCAR (the defect's full-decontamination ground state of the folder's functional).
 
     Only runs with a ZFS tensor in every sublevel keep their tensors (the others become NaN in
     every sublevel's grid), so all files of the set hold the same points.
     """
     defect, cell = split_defect_folder_name(defect_folder.name)
-    ground_dir = ground_state_dir(defect_folder, "full_decont", hse=True) if hse else defect_folder / DECONT_GROUND_STATE
     settings = _vasp_settings(_run_folder_settings(ground_dir), {"runs": tree_settings(root)})
     functional = FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE
     scans = {}

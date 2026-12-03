@@ -163,7 +163,7 @@ if [ "$ORDER" != "ground_state" ] && [ "$DECONT" = 0 ]; then
   fi
 fi
 if [ "$DECONT" = 1 ] && [ "$ORDER" != "ground_state" ]; then
-  echo "full spin decontamination: SCF -> WAVECAR, then ALGO=None ZFS of sublevels $SUBLEVELS (ground state: <defect>/ZFS_full, its own job)"
+  echo "full spin decontamination: SCF -> WAVECAR, then ALGO=None ZFS of sublevels $SUBLEVELS (the ground state is its own job: spinlabs init zfs --method decont)"
 fi
 # ------------------------------------------------------------------------
 
@@ -564,7 +564,7 @@ run_one() {
     fi
     echo "$ID: $CHECK_MSG"
   else
-    echo "$ID: $label: the unperturbed structure (input/POSCAR)"
+    echo "$ID: $label: the unperturbed structure ($INPUT_DIR/POSCAR)"
   fi
   if [ "$DECONT" = 1 ]; then
     if decont_scf "$label" && decont_align "$label"; then

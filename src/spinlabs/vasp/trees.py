@@ -809,9 +809,11 @@ def _make_room(dst: Path, force: bool) -> bool:
     return True
 
 
-def defect_trees(out: Path) -> list[Path]:
-    """A defect's perturbation tree folders (first_order/pert_*/<basis>, then second_order)."""
-    return sorted(out.glob("first_order/pert_*/*")) + sorted(out.glob("second_order/pert_*/*"))
+def defect_trees(out: Path, hse: bool | None = None) -> list[Path]:
+    """A defect's perturbation tree folders (first_order/pert_*/<basis>, then second_order); with ``hse`` only
+    the HSE06 (<label>_HSE) or only the PBE ones."""
+    trees = sorted(out.glob("first_order/pert_*/*")) + sorted(out.glob("second_order/pert_*/*"))
+    return trees if hse is None else [t for t in trees if is_hse_folder(t.name) == hse]
 
 
 def defect_steps(out: Path) -> list[float]:
@@ -840,9 +842,10 @@ def defect_displacement(out: Path) -> str | None:
     return found.pop()
 
 
-def defect_vasp_binary(out: Path) -> Path | None:
-    """The VASP binary a defect's existing trees' job scripts name, if any."""
-    for tree in defect_trees(out):
+def defect_vasp_binary(out: Path, hse: bool = False) -> Path | None:
+    """The VASP binary a defect's existing trees of the same functional (``hse``: the HSE06 ones, which need a
+    Gamma-only build) name in their job scripts, if any."""
+    for tree in defect_trees(out, hse=hse):
         for script in sorted(tree.glob("run_*.sh")):
             match = re.search(r"^\s*binary\s*=\s*(\S+)", script.read_text(errors="replace"), re.M)
             value = re.sub(r"^\$\{BINARY:-(.*)\}$", r"\1", match.group(1).strip("'\"")) if match else ""

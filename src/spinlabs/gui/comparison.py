@@ -33,10 +33,12 @@ from spinlabs.gui.production import (
     package_for_path,
     experiment_rates,
     experiment_t1,
+    experiment_folder,
     experimental_series,
     rate_direction,
     version_labels,
 )
+from spinlabs.experimental import EXPERIMENT_DIRNAME
 from spinlabs.gui.widgets import FigureHost, ReportData, ScrollableFrame, _fmt, _safe_name
 
 VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1")
@@ -559,8 +561,16 @@ class ComparisonTab(ttk.Frame):
         tree = self.experiment_tree
         tree.delete(*tree.get_children())
         chosen = self.app.state.experiment_dir
-        self.experiment_dir_label.configure(
-            text=f"Folder: {chosen}" if chosen else "Folder: experimental_data/ next to the packages (default)")
+        # the folders the series are read from (production.experiment_folder, as experiment_series uses it)
+        found = dict.fromkeys(str(f) for e in self.entries
+                              if (f := experiment_folder(e.package.defect, near=e.package.path, root=chosen)) is not None)
+        if found:
+            text = "Folder: " + ", ".join(found)
+        elif chosen:
+            text = f"Folder: {chosen} (no folder for these defects)"
+        else:
+            text = f"Folder: none found ({EXPERIMENT_DIRNAME}/<defect> in {Path.cwd()} or above the packages)"
+        self.experiment_dir_label.configure(text=text)
         series = self.experiment_series()
         markers = self._experiment_markers()
         self._experiment_items = {}

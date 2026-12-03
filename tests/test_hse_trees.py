@@ -148,3 +148,25 @@ def test_the_full_decont_ground_state_of_an_hse_tree_is_zfs_fd_hse(tmp_path):
     for tree, ground in trees.items():
         (defect / tree).mkdir(parents=True)
         assert decont_ground_state(defect / tree) == (defect / ground).resolve(), tree
+
+
+def test_an_hse06_tree_takes_its_binary_from_hse06_trees_only(tmp_path):
+    from spinlabs.vasp.trees import defect_vasp_binary
+
+    defect = tmp_path / "NV_64"
+    for tree, binary in (("AO", "/bin/vasp_std"), ("AO_HSE", "/bin/vasp_gam")):  # AO sorts first
+        folder = defect / "first_order" / "pert_0.05" / tree
+        folder.mkdir(parents=True)
+        (folder / "run_perturbation_first_order.sh").write_text(f"#!/bin/sh\nbinary={binary}\n")
+    assert defect_vasp_binary(defect) == Path("/bin/vasp_std")
+    assert defect_vasp_binary(defect, hse=True) == Path("/bin/vasp_gam")
+    (defect / "first_order" / "pert_0.05" / "AO_HSE" / "run_perturbation_first_order.sh").unlink()
+    assert defect_vasp_binary(defect, hse=True) is None  # never the PBE tree's binary
+
+
+@pytest.mark.parametrize(("folder", "method"), [("ZFS_AO_HSE", "AO"), ("ZFS_UO_HSE", "UO"), ("ZFS_UO", "UO"),
+                                                ("ZFS_occup", "UO")])
+def test_calc_knows_the_method_of_every_ground_state_folder(tmp_path, folder, method):
+    from spinlabs.zfs_calc import _FOLDER_METHODS
+
+    assert _FOLDER_METHODS[folder] == method

@@ -680,8 +680,7 @@ def parse_zfs_simulation_dataset(
     return data
 
 
-DECONT_BASIS = "full_decont"  # spinlabs.methods: METHODS["full_decont"].basis (HSE06: FD_HSE)
-DECONT_GROUND_STATE = "ZFS_full"  # METHODS["full_decont"].ground_state (HSE06: ZFS_FD_HSE)
+DECONT_BASIS = "full_decont"  # the spinlabs.methods METHODS key; its folders come from basis_dir / ground_state_dir
 
 
 def decont_sublevels(tree: str | Path) -> list[str]:
@@ -698,20 +697,20 @@ def parse_decont_dataset(
     verbose: bool = False,
     hse: bool = False,
 ) -> dict[str, RawZFSData]:
-    """One RawZFSData per spin sublevel of a full-decontamination tree, ``<sim_folder>/full_decont``
-    (``hse``: the HSE06 tree ``<sim_folder>/FD_HSE``, its ground state ZFS_FD_HSE).
+    """One RawZFSData per spin sublevel of a full-decontamination tree, ``basis_dir(sim_folder, "full_decont",
+    hse)`` (the METHODS basis folder of the functional).
 
     ``sim_folder`` is ``<defect>/<order>/pert_<p>``. Each sublevel's tensors come from
-    ``runs/<run>/<sublevel>/OUTCAR`` and its ground state from the defect's
-    ``ZFS_full/<sublevel>/OUTCAR``, shared by every tree of the defect. Only runs with a ZFS
-    tensor in every sublevel are kept, so all sublevels hold the same modes; the others are
+    ``runs/<run>/<sublevel>/OUTCAR`` and its ground state from ``<ground>/<sublevel>/OUTCAR``,
+    ground = ``ground_state_dir(defect, "full_decont", hse)``, shared by every tree of the defect. Only runs
+    with a ZFS tensor in every sublevel are kept, so all sublevels hold the same modes; the others are
     logged. ``spin`` is S of the high-spin state (NUPDOWN / 2 of the tree's input/INCAR).
-    ValueError when the tree has no sublevels or ZFS_full lacks a sublevel's tensor.
+    ValueError (naming the folder) when the tree has no sublevels or the ground state lacks a sublevel's tensor.
     """
     from spinlabs.methods import basis_dir, ground_state_dir
 
     sim_path = Path(sim_folder)
-    tree = basis_dir(sim_path, DECONT_BASIS, hse=True) if hse else sim_path / DECONT_BASIS
+    tree = basis_dir(sim_path, DECONT_BASIS, hse=hse)
     sublevels = decont_sublevels(tree)
     if not sublevels:
         raise ValueError(f"no spin sublevels (input/sublevels/*) in {tree}")
@@ -719,7 +718,7 @@ def parse_decont_dataset(
     defect, cell_size = split_defect_folder_name(defect_folder.name)
     pert_scale = float(sim_path.name.split("_")[1])
     order = order if order is not None else sim_folder_order(sim_path)
-    ground_dir = ground_state_dir(defect_folder, DECONT_BASIS, hse=True) if hse else defect_folder / DECONT_GROUND_STATE
+    ground_dir = ground_state_dir(defect_folder, DECONT_BASIS, hse=hse)
     ground = {lv: parse_outcar_zfs(ground_dir / lv / "OUTCAR") for lv in sublevels}
     missing = [lv for lv, zfs in ground.items() if zfs is None]
     if missing:

@@ -73,7 +73,8 @@ def test_spectral_functions_are_what_the_rates_integrate(session):
     assert np.array_equal(maps["d1"][2], density)
     assert np.array_equal(spectra["two"]["d1"][1], np.diag(density))
     omega, j1 = spectra["one"]["d1"]
-    assert np.trapezoid(j1, omega) == pytest.approx(np.sum(c.first["d1"] ** 2), rel=1e-3)  # sum |V|^2
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz  # NumPy 2 renamed trapz
+    assert trapezoid(j1, omega) == pytest.approx(np.sum(c.first["d1"] ** 2), rel=1e-3)  # sum |V|^2
 
 
 def test_rates_and_t1_are_rate_series_and_t1_details(session):
@@ -216,6 +217,25 @@ def test_packages_are_grouped_by_setup_latest_first(tmp_path, monkeypatch):
     versions = next(v for v in production_setups(production_packages(conn)).values() if v[0].step == 0.1)
     assert version_labels(versions)[:2] == ["20261015 · e.npz (latest)", "20261015 · c.npz"]
     assert versions[0].path == same_day
+
+
+def test_hse06_packages_are_their_own_setup_never_a_newer_pbe_version(tmp_path, monkeypatch):
+    from spinlabs.gui.production import production_setups
+
+    monkeypatch.setattr(registry, "REGISTRY_PATH", tmp_path / "registry.db")
+    conn = registry.ensure_db()
+    paths = {}
+    for name, functional in (("pbe", None), ("hse", "HSE06")):  # the HSE06 package is registered last
+        path = tmp_path / f"NV_64/pert_0.1/AO{'_HSE' if functional else ''}/20261101/{name}.npz"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(name.encode())
+        registry.register_file(conn, path, "packaged_zfs", defect="NV", cell_size=64, calc_method="AO",
+                               pert_scale=0.1, pert_order=[1, 2], functional=functional)
+        paths[name] = path
+    setups = production_setups(production_packages(conn))
+    assert sorted([p.path for p in v] for v in setups.values()) == sorted([[paths["pbe"]], [paths["hse"]]])
+    labels = {v[0].path: v[0].label for v in setups.values()}
+    assert labels == {paths["pbe"]: "NV (64) AO 0.1", paths["hse"]: "NV (64) AO 0.1 HSE06"}
 
 
 def test_a_package_without_second_order_is_refused(tmp_path, monkeypatch):

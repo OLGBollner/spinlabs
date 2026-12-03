@@ -230,7 +230,7 @@ def test_package_central_skips_a_step_without_its_minus_tree(tmp_path, monkeypat
     _folders(tmp_path, ("first_order", "0.05"))
     with patch("spinlabs.cli.package.parse_zfs_simulation_dataset", side_effect=_parsed):
         _run(_package_args(tmp_path))
-    assert "no first_order/pert_-0.05 folder" in caplog.text
+    assert f"no pert_-0.05 folder with the -Q runs in {tmp_path / 'NV_512' / 'first_order'}" in caplog.text
     assert not list((tmp_path / "data").rglob("*.npz"))
 
 

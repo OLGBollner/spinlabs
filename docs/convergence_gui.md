@@ -26,12 +26,13 @@ second view.
 - Inside one tab the Summary has one column per selected **scheme** (AO, UO,
   full decont, or a non-standard folder key), as in the CLI summary figure. A defect with only a decont pack shows one column; NV 512 with AO and
   UO selected shows two.
-- The registry panel lists defect groups. Selecting one reveals the available
-  scheme folders with checkboxes and a per-scheme date dropdown (newest first).
-  Opening a group creates a tab, or focuses the tab already open for that group.
-  Changing the scheme selection updates that tab's columns.
-- Inside a tab the date dropdown of a column switches to another registered
-  date of the same scheme, across its date folders, in place.
+- The Data tab lists defect groups. **Open tab** opens the selected group as a
+  tab with every scheme at its newest date, or focuses the tab already open for
+  that group.
+- The View tab's **Schemes** box belongs to the open tab: every scheme of its
+  group (a PBE and an HSE06 set of one method are two schemes, the HSE06 one
+  labelled so) with a checkbox and a date dropdown (newest first). Ticking,
+  unticking or picking another registered date updates the tab's columns in place.
 - On launch the previous session's tabs are restored when their files still
   exist; otherwise only the newest defect group opens, with all of its latest
   available schemes checked.
