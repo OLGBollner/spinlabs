@@ -83,6 +83,24 @@ def _run(tmp_path: Path, srun_body: str, prev_attempt: dict | None = None, state
 
 # ---- the job ends ----
 
+def test_a_job_past_its_limit_but_still_running_stops_at_the_first_refused_srun(tmp_path):
+    # Dardel, job 28040720: past its limit the job stays RUNNING (time left INVALID) until slurmctld
+    # kills it ~30 s later; srun is refused meanwhile and was counted as a VASP failure, run after run
+    r = _run(tmp_path, 'echo INVALID > "$LEFT_FILE"\necho "srun: error: Unable to create step" >&2\nexit 1\n',
+             prev_attempt={"1": "26000000"})
+    assert r.returncode == 0, r.stderr
+    assert "mode 1 not run -- the job is past its time limit" in r.stdout
+    assert "VASP exited" not in r.stdout and "VASP_FAILED=0 STOP=yes" in r.stdout
+    assert "starting job for mode 2" not in r.stdout
+    assert (tmp_path / "runs/1/.attempted").read_text() == "26000000\n"
+
+
+def test_no_run_starts_once_the_time_left_is_invalid(tmp_path):
+    # the run before finished just after the limit: the next one is not started at all
+    r = _run(tmp_path, "exit 0\n", left="INVALID", run_seconds="300")
+    assert r.returncode == 0, r.stderr
+    assert "starting job for mode 1" not in r.stdout and "STOP=yes" in r.stdout
+
 def test_a_job_that_ends_stops_the_task_and_leaves_its_runs_unmarked(tmp_path):
     # srun is refused because the job has just passed its time limit
     r = _run(tmp_path, 'echo COMPLETING > "$STATE_FILE"\necho "srun: error: Unable to create step" >&2\nexit 1\n',

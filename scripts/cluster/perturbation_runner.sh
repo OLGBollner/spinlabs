@@ -254,6 +254,10 @@ trap 'release_lock; exit 130' INT
 # stamped 58 runs it never started as attempted. So before each run, and when srun fails, the task
 # asks Slurm whether the job still runs, and stops if not. No answer (no squeue, not in a SLURM job)
 # counts as running, as before.
+# Past its limit a job stays RUNNING until slurmctld's next time-limit pass kills it (on Dardel
+# 29 s for job 28040720, 2026-12-03: 18 refused sruns counted as VASP failures meanwhile); squeue
+# then gives its time left as INVALID (squeue prints a negative time that way), which also means
+# the job is ending.
 STOP=no
 STOP_WHY=""
 JOB_STATE=""
@@ -264,19 +268,25 @@ job_ending() {
     STOP_WHY="job ${SLURM_JOB_ID} is $JOB_STATE (past its time limit or cancelled)"
     return 0
   fi
+  if [ "$JOB_STATE" = "RUNNING" ] && [ "$(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null | head -n 1)" = INVALID ]; then
+    JOB_STATE="past its time limit"
+    STOP_WHY="job ${SLURM_JOB_ID} is past its time limit (squeue: time left INVALID)"
+    return 0
+  fi
   return 1
 }
 
 # Nor is a run started that the time limit would cut off: the job has less time left than the
 # longest run this task has done (RUN_SECONDS, measured; a job script may set it as a first
 # estimate, else the task's first run always starts). squeue gives the time left as [D-]HH:MM:SS,
-# MM:SS or SS; UNLIMITED, NOT_SET or INVALID mean no limit to keep to.
+# MM:SS or SS; UNLIMITED or NOT_SET mean no limit to keep to, INVALID that the limit has passed (0 s).
 RUN_SECONDS=${RUN_SECONDS:-}
 TIME_LEFT=""
 time_left() {
   TIME_LEFT=""
   [ -n "${SLURM_JOB_ID:-}" ] || return 0
   TIME_LEFT=$(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null | head -n 1 | awk -F'[-:]' '
+    $0 == "INVALID" { print 0; exit }
     /^[0-9][0-9:-]*$/ {
       s = 0; first = 1
       if (index($0, "-")) { s = $1 * 86400; first = 2 }
