@@ -23,7 +23,7 @@ from spinlabs.symmetry import (
 
 from spinlabs.logging_utils import get_logger, section
 from spinlabs.utils import resolve_path
-from spinlabs.methods import METHODS, basis_dir, convergence_dir, defect_folder_of, ground_state_dir
+from spinlabs.methods import METHODS, basis_dir, convergence_dir, defect_folder_of, ground_state_dir, is_hse_folder
 
 LOGGER = get_logger(__name__)
 
@@ -242,10 +242,12 @@ def decont_sublevel_incar(incar: str, level) -> str:
 
 
 def decont_ground_state(tree: Path) -> Path | None:
-    """The ground state ZFS_full of the defect a tree belongs to: next to the ground-state folders
-    (ZFS_AO, ZFS_UO, or their legacy names) of the first parent that has them."""
+    """The full-decont ground state of the defect a tree belongs to: ZFS_full, or ZFS_FD_HSE for an HSE06
+    tree (FD_HSE, convergence_test_FD_HSE), in the first parent that has the ground-state folders."""
     defect = defect_folder_of(tree)
-    return defect / DECONT_GROUND_STATE if defect is not None else None
+    if defect is None:
+        return None
+    return ground_state_dir(defect, "full_decont", hse=is_hse_folder(Path(tree).name))
 
 
 def guarded_incar(incar: str, where: Path) -> str:

@@ -135,3 +135,16 @@ def test_hse_runs_are_checked_against_their_hse_ground_state(tmp_path):
     pbe = defect / "first_order" / "pert_0.05" / "AO" / "runs" / "1"
     pbe.mkdir(parents=True)
     assert reference_outcar(pbe) == (defect / "ZFS_AO" / "OUTCAR").resolve()
+
+
+def test_the_full_decont_ground_state_of_an_hse_tree_is_zfs_fd_hse(tmp_path):
+    from spinlabs.vasp.trees import decont_ground_state
+
+    defect = tmp_path / "NV_64"
+    for name in ("ZFS_AO", "ZFS_full", "ZFS_FD_HSE"):
+        (defect / name).mkdir(parents=True)
+    trees = {"convergence_test_FD": "ZFS_full", "second_order/pert_0.05/FD": "ZFS_full",
+             "convergence_test_FD_HSE": "ZFS_FD_HSE", "second_order/pert_0.05/FD_HSE": "ZFS_FD_HSE"}
+    for tree, ground in trees.items():
+        (defect / tree).mkdir(parents=True)
+        assert decont_ground_state(defect / tree) == (defect / ground).resolve(), tree

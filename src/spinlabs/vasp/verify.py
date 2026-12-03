@@ -335,7 +335,7 @@ def offer_rescale(folder: Path, script_name: str, ask=None) -> None:
     if is_decont_tree(folder):
         ground = decont_ground_state(folder)
         state = "not found" if ground is None else "done" if (ground / ".done").is_file() else "not done yet"
-        print(f"Ground state {ground or 'ZFS_full'}: {state}")
+        print(f"Ground state {ground or 'of the full decontamination'}: {state}")
     if progress.left == 0:
         print("All runs are done; nothing to update.")
         return
