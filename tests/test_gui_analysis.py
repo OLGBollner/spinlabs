@@ -254,6 +254,20 @@ def test_catalog_groups_dated_decont_sets(tmp_path):
     assert [item.date for item in group.schemes[0].dates] == ["20260201", "20260101"]
 
 
+def test_catalog_lists_pbe_and_hse06_decont_sets_as_separate_schemes(tmp_path):
+    conn = registry.ensure_db()
+    for date, key, functional in (("20260101", "test_decont", None), ("20260201", "test_FD_HSE", "HSE06")):
+        folder = tmp_path / key / date
+        folder.mkdir(parents=True)
+        path = _save(folder / f"NV_64_{date}_conv_{key}_ms_1.npz", method="full_decont", key=key, cell="64",
+                     spin_sublevel="ms_1")
+        registry.register_file(conn, path, "convergence_sublevel", defect="NV", cell_size=64,
+                               calc_method="full_decont", spin_sublevel="ms_1", functional=functional)
+    (group,) = Catalog(conn).groups()
+    assert sorted((s.label, [d.date for d in s.dates]) for s in group.schemes) == [
+        ("full decont", ["20260101"]), ("full decont HSE06", ["20260201"])]
+
+
 def test_catalog_folds_a_decont_sublevel_folder(tmp_path):
     conn = registry.ensure_db()
     folder = tmp_path / "decont"

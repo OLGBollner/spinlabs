@@ -1,7 +1,7 @@
 """Registry-backed catalogue of convergence packs for the GUI.
 
 A *scheme* is one convergence folder: AO, UO, full decont, or a non-standard
-folder key.  A *group* is what becomes one top-level tab: defect + cell +
+folder key, of one functional (PBE or HSE06: two schemes, never two dates of one).  A *group* is what becomes one top-level tab: defect + cell +
 displacement convention.  A scheme may have several dated files; the GUI
 preselects the newest and lets the tab's dropdown switch date.
 """
@@ -17,8 +17,8 @@ import sqlite3
 import numpy as np
 
 from spinlabs.convergence_summary import STANDARD_KEYS
-from spinlabs.methods import METHODS, method_from_path, normalize_calc_method
-from spinlabs.registry import ensure_db, find_convergence
+from spinlabs.methods import FUNCTIONAL_PBE, HSE_SUFFIX, METHODS, method_from_path, normalize_calc_method
+from spinlabs.registry import ANY_FUNCTIONAL, ensure_db, find_convergence
 
 _DATE = re.compile(r"_(\d{8})_conv_")
 _DISPLAY = {"AO": "AO", "UO": "UO", "full_decont": "full decont"}
@@ -112,23 +112,46 @@ def _method_from_suffix(suffix: str) -> str | None:
     return normalize_calc_method(method_from_path(candidate))
 
 
-def _scheme_id(defect: str, cell: str, displacement: str, key: str | None, path: Path) -> str:
+def _pack_functionals(conn: sqlite3.Connection) -> dict[str, str]:
+    """Functional (PBE, HSE06) of every registered convergence pack: a file by its path, a full-decont set
+    by its folder (the paths find_convergence returns). Rows from before the functional key are PBE."""
+    out: dict[str, str] = {}
+    for path, kind, functional in conn.execute(
+        "SELECT path, kind, functional FROM files WHERE kind IN ('convergence', 'convergence_sublevel')"
+    ):
+        out[str(Path(path).parent) if kind == "convergence_sublevel" else str(path)] = functional or FUNCTIONAL_PBE
+    return out
+
+
+def _scheme_id(defect: str, cell: str, displacement: str, key: str | None, path: Path,
+               functional: str = FUNCTIONAL_PBE) -> str:
     """One scheme across date folders.
 
     ``package --conv`` writes each date into its own ``<date>/`` leaf, so the
     scheme cannot be keyed by the parent directory.  Decont sets are folders,
     but several dated sets of one method are one scheme with a date dropdown.
     """
-    return f"{defect}|{cell}|{displacement}|{key or ''}"
+    scheme = f"{defect}|{cell}|{displacement}|{key or ''}"
+    return scheme if functional == FUNCTIONAL_PBE else f"{scheme}|{functional}"
 
 
-def _scheme_label(method: str | None, key: str | None) -> str:
+def _scheme_label(method: str | None, key: str | None, functional: str = FUNCTIONAL_PBE) -> str:
+    """The method's name, the folder key where it says more than the method (``[key]``), and a functional
+    other than PBE: "full decont", "AO [test_AO_long]", "full decont HSE06"."""
+    tag = "" if functional == FUNCTIONAL_PBE else f" {functional}"
     if method is None:
-        return key or "convergence"
+        return (key or "convergence") + tag
     name = _DISPLAY.get(method, method)
-    if key and key not in _QUIET_KEYS:
-        return f"{name} [{key}]"
-    return name
+    base = key[: -len(HSE_SUFFIX)] if key and functional != FUNCTIONAL_PBE and key.endswith(HSE_SUFFIX) else key
+    if base and base not in _QUIET_KEYS and base != _hse_key(method):
+        return f"{name} [{key}]{tag}"
+    return name + tag
+
+
+def _hse_key(method: str) -> str | None:
+    """The HSE06 convergence folder's key of ``method`` without its suffix: test_FD for full_decont."""
+    m = METHODS.get(method)
+    return m.hse_convergence.removeprefix("convergence_")[: -len(HSE_SUFFIX)] if m else None
 
 
 @dataclass(frozen=True)
@@ -202,10 +225,11 @@ class Catalog:
 
     def _load(self) -> None:
         try:
-            paths = find_convergence(self.conn)
+            paths = find_convergence(self.conn, functional=ANY_FUNCTIONAL)
+            functionals = _pack_functionals(self.conn)
         except Exception as exc:  # a missing/corrupt registry must not kill the GUI
             self.errors.append(f"cannot read the registry: {exc}")
-            paths = []
+            paths, functionals = [], {}
         for path in paths:
             path = Path(path)
             meta = read_pack_metadata(path)
@@ -222,9 +246,11 @@ class Catalog:
             key = meta.get("method_key") or suffix or None
             method = normalize_calc_method(meta.get("method")) or _method_from_suffix(suffix)
             displacement = str(meta.get("displacement") or "mass_weighted")
-            scheme_id = _scheme_id(str(defect), str(cell), displacement, key, path)
+            functional = functionals.get(str(path.resolve()), FUNCTIONAL_PBE)
+            scheme_id = _scheme_id(str(defect), str(cell), displacement, key, path, functional)
             self._raw.append((path, meta | {"defect": str(defect), "cell": cell, "method": method,
-                                             "method_key": key, "displacement": displacement},
+                                             "method_key": key, "displacement": displacement,
+                                             "functional": functional},
                               pack_date(path), scheme_id))
 
     def defects(self) -> list[str]:
@@ -290,7 +316,7 @@ class Catalog:
                 schemes.append(
                     Scheme(
                         id=scheme_id,
-                        label=_scheme_label(meta0.get("method"), method_key),
+                        label=_scheme_label(meta0.get("method"), method_key, meta0.get("functional", FUNCTIONAL_PBE)),
                         method=meta0.get("method"),
                         method_key=method_key,
                         folder=Path(path0).parent if Path(path0).is_file() else Path(path0),
