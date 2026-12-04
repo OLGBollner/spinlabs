@@ -370,11 +370,22 @@ PRODUCTION_COUPLING_OPTIONS = {
 PAIR_MODES = {
     "sqrt": "every computed pair, the pairs not run filled with sqrt(V_ii V_jj) (production)",
     "computed": "the computed pairs only, no fill",
-    "diagonal": "the diagonal (i, i) runs only, no fill",
+    "diagonal": "the diagonal (i, i) runs only, no fill; its rate keeps them although their gap is zero "
+                "(the diagonal-only Raman estimate, ~1/sigma)",
     "diagonal-sqrt": "the diagonal (i, i) runs only, every off-diagonal pair filled",
     "no_axe": "the computed pairs without the A x E ones, no fill",
 }
 _PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": False}
+# Pair treatments whose two-phonon rate keeps the zero-gap pairs (TransitionRate.symmetry_zero_gap_pairs). The
+# others leave them out, the supercell's continuum estimate; "diagonal" holds nothing but (i, i) pairs, every one
+# at zero gap, so leaving them out would leave no two-phonon rate: it keeps them, the diagonal-only estimate.
+_PAIR_KEEPS_ZERO_GAP = frozenset({"diagonal"})
+
+
+def zero_gap_pairs_left_out(pairs: str | None) -> bool:
+    """Whether the two-phonon rate (and its spectral function) of pair treatment ``pairs`` (PAIR_MODES, None:
+    the production one) leaves out the pairs at zero frequency gap by symmetry."""
+    return pairs not in _PAIR_KEEPS_ZERO_GAP
 
 
 def build_manager(

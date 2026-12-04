@@ -474,3 +474,17 @@ def test_schemes_stay_together_and_move_as_blocks():
     # AO dragged down onto UO lands after it, as a dragged row does
     assert move_scheme(together, scheme, "A", "U") == ["FD1", "FD2", "UO1", "AO1", "AO2"]
     assert move_scheme(together, scheme, "A", "A") == together and move_scheme(together, scheme, "X", "A") == together
+
+
+def test_the_diagonal_treatment_keeps_its_zero_gap_pairs_in_j2_and_the_rate(session):
+    """Every pair of the diagonal treatment is an (i, i) pair at zero gap: it keeps them, so J2 and the two-phonon
+    rate are not zero; the production treatment still leaves the zero-gap pairs out."""
+    diag = Settings(pairs="diagonal")
+    c = session.get("couplings", diag)
+    assert all(not np.any(c.second[ch] - np.diag(np.diag(c.second[ch]))) for ch in c.second)  # (i, i) only
+    j2 = session.get("spectral", diag)["two"]
+    assert any(np.max(density) > 0 for _w, density in j2.values())
+    two = session.get("rates", diag).rates["two_phonon"]
+    assert any(np.nanmax(v) > 0 for v in two.values())
+    assert pipeline.zero_gap_pairs_left_out("sqrt") and not pipeline.zero_gap_pairs_left_out("diagonal")
+    assert session._rate_groups(session.get("couplings", SETTINGS), SETTINGS) is not None  # production: left out

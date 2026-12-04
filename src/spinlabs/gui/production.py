@@ -745,10 +745,12 @@ class ProductionSession:
         return out
 
     def compute_spectral_map(self, settings: Settings) -> dict:
-        """J2(w_x, w_y) per channel: (w grid, w grid, density), zero-gap pairs left out as in the rates."""
+        """J2(w_x, w_y) per channel: (w grid, w grid, density) of the pairs the rate integrates: without the
+        zero-gap pairs, unless the pair treatment keeps them (pipeline.zero_gap_pairs_left_out)."""
         c = self.get("couplings", settings)
         sigma = float(settings.sigma)
-        zero_gap = TransitionRate.symmetry_zero_gap_pairs(len(c.frequencies), c.deg_groups)
+        groups, n = self._rate_groups(c, settings), len(c.frequencies)
+        zero_gap = TransitionRate.symmetry_zero_gap_pairs(n, groups) if groups is not None else np.zeros((n, n), bool)
         res = min(0.5, sigma / 4)
         out = {}
         for channel in CHANNELS:
@@ -759,6 +761,12 @@ class ProductionSession:
         return out
 
     # -- rates and T1 -----------------------------------------------------------------------------------
+
+    @staticmethod
+    def _rate_groups(c: Couplings, settings: Settings):
+        """The degenerate groups the rate leaves the zero-gap pairs of out (TransitionRate.get_line_spectral_density),
+        or None when the pair treatment keeps them."""
+        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs) else None
 
     def compute_rates(self, settings: Settings) -> Rates:
         c = self.get("couplings", settings)
@@ -772,7 +780,7 @@ class ProductionSession:
             try:
                 series = pipeline.rate_series(
                     c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
-                    degenerate_groups=c.deg_groups, direct=direct, spectrum=spectrum, b_field_mt=b_field,
+                    degenerate_groups=self._rate_groups(c, settings), direct=direct, spectrum=spectrum, b_field_mt=b_field,
                 )
             except Exception as exc:  # noqa: BLE001 -- a spectrum the Debye fit cannot use
                 if direct != "debye":
@@ -781,7 +789,7 @@ class ProductionSession:
                 direct = "gaussian"
                 series = pipeline.rate_series(
                     c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
-                    degenerate_groups=c.deg_groups, direct=direct, b_field_mt=b_field,
+                    degenerate_groups=self._rate_groups(c, settings), direct=direct, b_field_mt=b_field,
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             arrays = {f"{p}:{d}": np.asarray(v, dtype=float) for p, by_d in series.rates.items() for d, v in by_d.items()}
