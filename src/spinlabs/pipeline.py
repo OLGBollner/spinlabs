@@ -373,9 +373,9 @@ PAIR_MODES = {
     "diagonal": "the diagonal (i, i) runs only, no fill; its rate keeps them although their gap is zero "
                 "(the diagonal-only Raman estimate, ~1/sigma)",
     "diagonal-sqrt": "the diagonal (i, i) runs only, every off-diagonal pair filled",
-    "no_axe": "the computed pairs without the A x E ones, no fill",
+    "no_axe": "sqrt without the A x E pairs: neither their runs nor their fill",
 }
-_PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": False}
+_PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": True}
 # Pair treatments whose two-phonon rate keeps the zero-gap pairs (TransitionRate.symmetry_zero_gap_pairs). The
 # others leave them out, the supercell's continuum estimate; "diagonal" holds nothing but (i, i) pairs, every one
 # at zero gap, so leaving them out would leave no two-phonon rate: it keeps them, the diagonal-only estimate.
@@ -425,10 +425,11 @@ def build_manager(
         manager.calc_method = normalize_calc_method(calc_method)
     if pairs in ("diagonal", "diagonal-sqrt"):  # as if only the (i, i) pairs had been run
         manager.zfs_tensors_2d = {k: v for k, v in manager.zfs_tensors_2d.items() if k[0] == k[1]}
-    elif pairs == "no_axe":
+    elif pairs == "no_axe":  # the production fill, every A x E pair left out (run or filled)
         a, e = {"A1", "A2"}, {"Ex", "Ey"}
         manager.zfs_tensors_2d = {k: v for k, v in manager.zfs_tensors_2d.items()
                                   if not (set(v["symmetry"]) & a and set(v["symmetry"]) & e)}
+        manager.fill_a_x_e = False
     manager.pairs = pairs or ("sqrt" if opts["offdiag_from_diagonal"] else "computed")
     return manager
 

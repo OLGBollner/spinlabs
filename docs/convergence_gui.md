@@ -231,7 +231,9 @@ sizes and methods in one graph, one colour per entry.
   (second-order pair treatment, direct model, mirror projection). The
   defaults are those of `spinlabs run`.
 - **Second-order pairs** are checkboxes (sqrt, computed, diagonal,
-  diagonal-sqrt, no_axe), applied at once; at least one stays ticked. With
+  diagonal-sqrt, no_axe), applied at once; at least one stays ticked. no_axe
+  is sqrt without the A × E pairs, neither their runs nor their fill, so it
+  has a two-phonon rate on packages with only diagonal runs too. With
   several ticked, each entry is drawn under every ticked treatment in its own
   colour: the Spectral functions and T1 views give each treatment a line
   style (solid, dashed, dotted, dash-dot, long dashes), and the Rates view,

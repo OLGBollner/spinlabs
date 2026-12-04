@@ -155,6 +155,9 @@ class ZFSManager:
         # Fill every second-order pair (i, j), i != j, that no run or symmetry rule gave with the
         # geometric mean of the two diagonal couplings; see _offdiag_from_diagonal.
         self.offdiag_from_diagonal = offdiag_from_diagonal
+        # Whether that fill gives the A x E pairs their mixed-type root (False: they stay zero; the
+        # no_axe pair treatment, which leaves every A x E pair out).
+        self.fill_a_x_e = True
         self.n_offdiag_filled = 0  # pairs (i < j) filled that way
         self.n_offdiag_filled_a_x_e = 0  # of which A x E pairs, filled by the mixed-type root
         self.computed_pairs: set[tuple[int, int]] | None = None  # (i, j), i <= j, set by second order
@@ -995,7 +998,7 @@ class ZFSManager:
             LOGGER.warning(f"{self.data_label}: off-diagonal couplings from the diagonal need the modes' symmetry labels; option ignored")
             return
         self.n_offdiag_filled, self.n_offdiag_filled_a_x_e, n_kept = fill_offdiag_from_diagonal(
-            labels, computed, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd
+            labels, computed, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd, a_x_e=self.fill_a_x_e
         )
         LOGGER.info(
             f"off-diagonal couplings from the diagonal, symmetry-allowed types only: {self.n_offdiag_filled} "
@@ -1293,13 +1296,14 @@ class ZFSManager:
 
 
 def fill_offdiag_from_diagonal(
-    labels, computed, V_0_0: np.ndarray, V_p_m: np.ndarray, V_0_pm: np.ndarray
+    labels, computed, V_0_0: np.ndarray, V_p_m: np.ndarray, V_0_pm: np.ndarray, *, a_x_e: bool = True
 ) -> tuple[int, int, int]:
     """Fill, in place, the symmetry-allowed off-diagonal second-order couplings not in ``computed``.
 
     The rules of ZFSManager._offdiag_from_diagonal (see there), from the diagonals of V_0_0, V_p_m and
     V_0_pm in whatever unit they are in. Entries in ``computed`` ((i, j) pairs, either order) and the
-    diagonal are left alone. Returns (pairs filled, of them A x E, computed off-diagonal pairs kept).
+    diagonal are left alone; ``a_x_e`` False leaves the A x E pairs unfilled as well. Returns (pairs
+    filled, of them A x E, computed off-diagonal pairs kept).
     """
     n = V_0_0.shape[0]
     irrep = np.array([str(s).upper() for s in labels])
@@ -1309,7 +1313,9 @@ def fill_offdiag_from_diagonal(
     e_same = same & (is_ex | is_ey)[:, None]  # Ex x Ex, Ey x Ey
     e_mixed = (is_ex[:, None] & is_ey[None, :]) | (is_ey[:, None] & is_ex[None, :])  # Ex x Ey
     is_a, is_e = np.isin(irrep, ["A1", "A2"]), is_ex | is_ey
-    a_x_e = (is_a[:, None] & is_e[None, :]) | (is_e[:, None] & is_a[None, :])  # A1 x E, A2 x E
+    a_x_e_pair = (is_a[:, None] & is_e[None, :]) | (is_e[:, None] & is_a[None, :])  # A1 x E, A2 x E
+    if not a_x_e:
+        a_x_e_pair = np.zeros_like(a_x_e_pair)
     allowed = {"V_00": a_pair | e_same, "V_pm": e_same | e_mixed, "V_0pm": e_same | e_mixed}
 
     keep = np.eye(n, dtype=bool)
@@ -1322,11 +1328,11 @@ def fill_offdiag_from_diagonal(
         V[fill] = np.sqrt(np.outer(diag, diag))[fill]
         if name != "V_00":  # A x E: the A mode's V_00 with the E mode's spin-flip coupling
             a_side, e_side = np.where(is_a, v00_diag, 0.0), np.where(is_e, diag, 0.0)
-            fill = ~keep & a_x_e
+            fill = ~keep & a_x_e_pair
             V[fill] = np.sqrt(np.outer(a_side, e_side) + np.outer(e_side, a_side))[fill]
-    any_allowed = allowed["V_00"] | allowed["V_pm"] | a_x_e
+    any_allowed = allowed["V_00"] | allowed["V_pm"] | a_x_e_pair
     return (
         int(np.count_nonzero(np.triu(~keep & any_allowed, 1))),
-        int(np.count_nonzero(np.triu(~keep & a_x_e, 1))),
+        int(np.count_nonzero(np.triu(~keep & a_x_e_pair, 1))),
         int(np.count_nonzero(np.triu(keep, 1))),
     )
