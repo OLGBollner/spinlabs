@@ -118,7 +118,8 @@ every tree whose script makes it, with no script update.
   while every srun is refused) or has less time left than the longest run the task has done so
   far (`RUN_SECONDS` in the submitting shell sets a first estimate, e.g.
   `RUN_SECONDS=150 sh run_perturbation_first_order.sh`). An unfinished run restarts from its own
-  CHGCAR when VASP left a complete one (`python -m spinlabs.vasp.restart CHGCAR`), else from
+  CHGCAR when VASP left a complete one (`python -m spinlabs.vasp.restart CHGCAR INCAR`: every
+  block whole, with the magnetization density a spin-polarized INCAR implies), else from
   the input's; a restart from its own density that crashes drops it for the next attempt.
 - `create_perturbation_tree.py` (or `spinlabs init pert`, the same with `--method` and `--hse`): build
   ready-to-go trees (`first_order`/`second_order` x `AO`/`UO` x steps) from `<defect>/ZFS_AO` and `<defect>/ZFS_UO`,

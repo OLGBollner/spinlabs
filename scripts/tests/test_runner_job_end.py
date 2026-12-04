@@ -32,7 +32,7 @@ def _stubs(tmp_path: Path, srun_body: str) -> Path:
         # create_struct and check_perturbation succeed; a CHGCAR is complete if it says COMPLETE
         "python": (
             '#!/bin/sh\ncase "$*" in\n'
-            '  *spinlabs.vasp.restart*) eval "f=\\${$#}"; grep -q COMPLETE "$f" && echo complete && exit 0;'
+            '  *spinlabs.vasp.restart*) f=$3; grep -q COMPLETE "$f" && echo complete && exit 0;'
             ' echo "density cut short"; exit 1;;\n'
             '  *check_perturbation*) echo "perturbation OK";;\n  *) echo Success;;\nesac\n'
         ),
