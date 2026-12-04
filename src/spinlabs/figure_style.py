@@ -30,8 +30,8 @@ def paper_style():
             yield
 
 
-def panel_letter(ax, k: int, x: float = -0.02, y: float = 1.02, **kw) -> None:
-    """(a), (b), ... above the top-left corner of the axes."""
+def panel_letter(ax, k: int, x: float = -0.02, y: float = 1.04, **kw) -> None:
+    """(a), (b), ... above the top-left corner of the axes, with a little clearance from the top spine."""
     ax.text(x, y, f"({'abcdefghijklmnopqrstuvwxyz'[k]})", transform=ax.transAxes, ha="right", va="bottom",
             fontweight="bold", **kw)
 
