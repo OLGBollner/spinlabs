@@ -314,8 +314,7 @@ class TransitionRate:
         compute_two_phonon_rates instead applies 4 pi / hbar to every spectral entry.
         These weights are consequently half the matrix-element coefficients: 2 |V2_ij|^2
         off diagonal, and |V2_ii|^2 on the diagonal. The latter gives 2 |V2_ii|^2 after
-        applying 4 pi / hbar, the diagonal-only convention of Cambria et al.
-        (PRL 130, 256903, Eq. S12).
+        applying 4 pi / hbar: a diagonal pair is one term of H2, so it gets no factor 2.
 
         Entry (i, j) denotes absorption in i and emission in j. The mirrored entry (j, i)
         is the opposite Raman process, not an extra combinatorial copy of (i, j).
@@ -472,8 +471,7 @@ class TransitionRate:
         (2 pi / hbar) * |2 V2_ij|^2 = (4 pi / hbar) * 2 |V2_ij|^2. It is not a factor 2 for two
         Raman orderings: J2 sums ordered pairs, and (i, j) and (j, i), the two processes, are
         separate entries counted once each. A diagonal pair gets (4 pi / hbar) * |V2_ii|^2 =
-        (2 pi / hbar) * 2 |V2_ii|^2, the diagonal-only convention of Cambria et al.
-        (PRL 130, 256903, Eq. S12); with the zero-gap pairs excluded it does not enter.
+        (2 pi / hbar) * 2 |V2_ii|^2; with the zero-gap pairs excluded it does not enter.
 
         Double absorption and double emission (w + w' = |gap|) need two phonons below the
         splitting (0.01 meV), where only the Gaussian tails of optical modes put weight,

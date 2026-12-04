@@ -73,7 +73,8 @@ def test_spectral_functions_are_what_the_rates_integrate(session):
     assert np.array_equal(maps["d1"][2], density)
     assert np.array_equal(spectra["two"]["d1"][1], np.diag(density))
     omega, j1 = spectra["one"]["d1"]
-    assert np.trapezoid(j1, omega) == pytest.approx(np.sum(c.first["d1"] ** 2), rel=1e-3)  # sum |V|^2
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz  # NumPy 2 renamed trapz
+    assert trapezoid(j1, omega) == pytest.approx(np.sum(c.first["d1"] ** 2), rel=1e-3)  # sum |V|^2
 
 
 def test_rates_and_t1_are_rate_series_and_t1_details(session):
@@ -216,6 +217,25 @@ def test_packages_are_grouped_by_setup_latest_first(tmp_path, monkeypatch):
     versions = next(v for v in production_setups(production_packages(conn)).values() if v[0].step == 0.1)
     assert version_labels(versions)[:2] == ["20261015 · e.npz (latest)", "20261015 · c.npz"]
     assert versions[0].path == same_day
+
+
+def test_hse06_packages_are_their_own_setup_never_a_newer_pbe_version(tmp_path, monkeypatch):
+    from spinlabs.gui.production import production_setups
+
+    monkeypatch.setattr(registry, "REGISTRY_PATH", tmp_path / "registry.db")
+    conn = registry.ensure_db()
+    paths = {}
+    for name, functional in (("pbe", None), ("hse", "HSE06")):  # the HSE06 package is registered last
+        path = tmp_path / f"NV_64/pert_0.1/AO{'_HSE' if functional else ''}/20261101/{name}.npz"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(name.encode())
+        registry.register_file(conn, path, "packaged_zfs", defect="NV", cell_size=64, calc_method="AO",
+                               pert_scale=0.1, pert_order=[1, 2], functional=functional)
+        paths[name] = path
+    setups = production_setups(production_packages(conn))
+    assert sorted([p.path for p in v] for v in setups.values()) == sorted([[paths["pbe"]], [paths["hse"]]])
+    labels = {v[0].path: v[0].label for v in setups.values()}
+    assert labels == {paths["pbe"]: "NV (64) AO 0.1", paths["hse"]: "NV (64) AO 0.1 HSE06"}
 
 
 def test_a_package_without_second_order_is_refused(tmp_path, monkeypatch):
@@ -440,3 +460,31 @@ def test_a_decont_set_with_a_first_order_only_file_is_incomplete(tmp_path, monke
     assert [(p.path, p.sublevel) for p in production_packages(conn)] == [(folder / "ms_1.npz", "ms_1")]
     every = {p.path: p for p in production_packages(conn, complete_only=False)}
     assert set(every) == {folder, folder / "ms_1.npz"} and not every[folder].complete
+
+
+def test_schemes_stay_together_and_move_as_blocks():
+    from spinlabs.gui.comparison import move_scheme, schemes_together
+
+    scheme = lambda e: e[0]  # noqa: E731 -- entries named <scheme><n>
+    entries = ["AO1", "FD1", "AO2", "UO1", "FD2"]
+    assert schemes_together(entries, scheme) == ["AO1", "AO2", "FD1", "FD2", "UO1"]  # order of first entry
+    together = schemes_together(entries, scheme)
+    # FD dragged up onto AO: FD's entries come first, so the T1 ratio refers to FD1
+    assert move_scheme(together, scheme, "F", "A") == ["FD1", "FD2", "AO1", "AO2", "UO1"]
+    # AO dragged down onto UO lands after it, as a dragged row does
+    assert move_scheme(together, scheme, "A", "U") == ["FD1", "FD2", "UO1", "AO1", "AO2"]
+    assert move_scheme(together, scheme, "A", "A") == together and move_scheme(together, scheme, "X", "A") == together
+
+
+def test_the_diagonal_treatment_keeps_its_zero_gap_pairs_in_j2_and_the_rate(session):
+    """Every pair of the diagonal treatment is an (i, i) pair at zero gap: it keeps them, so J2 and the two-phonon
+    rate are not zero; the production treatment still leaves the zero-gap pairs out."""
+    diag = Settings(pairs="diagonal")
+    c = session.get("couplings", diag)
+    assert all(not np.any(c.second[ch] - np.diag(np.diag(c.second[ch]))) for ch in c.second)  # (i, i) only
+    j2 = session.get("spectral", diag)["two"]
+    assert any(np.max(density) > 0 for _w, density in j2.values())
+    two = session.get("rates", diag).rates["two_phonon"]
+    assert any(np.nanmax(v) > 0 for v in two.values())
+    assert pipeline.zero_gap_pairs_left_out("sqrt") and not pipeline.zero_gap_pairs_left_out("diagonal")
+    assert session._rate_groups(session.get("couplings", SETTINGS), SETTINGS) is not None  # production: left out

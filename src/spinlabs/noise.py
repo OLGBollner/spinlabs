@@ -18,7 +18,8 @@ denoised_couplings removes the noise expected in each diagonal coupling in quadr
 V -> sqrt(max(V^2 - sigma_V^2, 0)): sigma_V is the noise of the components the coupling is made of, over
 the mode's amplitude q^2; for modes the mirror projection treated (ZFSManager mirror_projection), only the
 allowed component. Only the diagonals are corrected: the pairs filled from them (E x E: sqrt(V_ii V_jj);
-A x E: sqrt(V00_aa V_ee)) are refilled from the denoised diagonals, and computed pairs keep their values.
+A x E: sqrt(V00_aa V_ee)) are refilled from the denoised diagonals, and computed pairs keep their values
+(with the mirror projection, already reduced to their symmetry-allowed parity part where both modes are aligned).
 It is an estimate (the quadrature subtraction assumes noise of this size in every mode), for an error band
 next to the production values, not a replacement for them.
 """

@@ -351,7 +351,7 @@ def load_raw_inputs(
 
 DEFAULT_SIGMA_MEV = 3.5  # Gaussian broadening of the spectral functions (meV)
 ALL_PROCESSES = ("first_order", "second_order", "two_phonon")
-# Production settings of the paper figures (scripts/paper/config.py), the defaults of `spinlabs run`:
+# Production settings, the defaults of `spinlabs run`:
 # Debye direct rate, zero-gap pairs left out of the two-phonon lines, sqrt(V_ii V_jj) fill of the pairs not
 # run, inconsistent pairs excluded, T1 from the direct and two-phonon rates (no first-order Raman), 0-600 K.
 PRODUCTION_DIRECT = "debye"
@@ -370,11 +370,22 @@ PRODUCTION_COUPLING_OPTIONS = {
 PAIR_MODES = {
     "sqrt": "every computed pair, the pairs not run filled with sqrt(V_ii V_jj) (production)",
     "computed": "the computed pairs only, no fill",
-    "diagonal": "the diagonal (i, i) runs only, no fill",
+    "diagonal": "the diagonal (i, i) runs only, no fill; its rate keeps them although their gap is zero "
+                "(the diagonal-only Raman estimate, ~1/sigma)",
     "diagonal-sqrt": "the diagonal (i, i) runs only, every off-diagonal pair filled",
     "no_axe": "the computed pairs without the A x E ones, no fill",
 }
 _PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": False}
+# Pair treatments whose two-phonon rate keeps the zero-gap pairs (TransitionRate.symmetry_zero_gap_pairs). The
+# others leave them out, the supercell's continuum estimate; "diagonal" holds nothing but (i, i) pairs, every one
+# at zero gap, so leaving them out would leave no two-phonon rate: it keeps them, the diagonal-only estimate.
+_PAIR_KEEPS_ZERO_GAP = frozenset({"diagonal"})
+
+
+def zero_gap_pairs_left_out(pairs: str | None) -> bool:
+    """Whether the two-phonon rate (and its spectral function) of pair treatment ``pairs`` (PAIR_MODES, None:
+    the production one) leaves out the pairs at zero frequency gap by symmetry."""
+    return pairs not in _PAIR_KEEPS_ZERO_GAP
 
 
 def build_manager(
@@ -705,7 +716,7 @@ def run_full_pipeline(
     ``direct`` is the one-phonon model (TransitionRate.DIRECT_MODELS; "debye" fits the phonon spectrum's
     acoustic modes), ``nogap`` leaves the zero-gap pairs (PhononSpectrum.deg_groups) out of the two-phonon
     lines, and ``processes`` are the rate processes T1 is solved from (default all). The `spinlabs run`
-    defaults are the paper's production settings (PRODUCTION_*).
+    defaults are the production settings (PRODUCTION_*).
       5. Save all results bunched together in a dedicated unique run folder
       6. (Optional) Generate and save publication-ready figures
     Keyword-only wrapper: see :func:`_execute_pipeline` for the pipeline body.
@@ -969,6 +980,7 @@ def _execute_pipeline(
     mirror_projected_central: list[int] = []
     mirror_inherited: list[tuple[int, int]] = []
     mirror_uncorrected: list[int] = []
+    mirror_projected_pairs: list[tuple[int, int]] = []
     offdiag_filled = offdiag_filled_a_x_e = 0
     if coupling_data is not None:
         coupling_data.save(coupling_path)
@@ -1008,6 +1020,7 @@ def _execute_pipeline(
         mirror_projected_central = manager.mirror_projected_central
         mirror_inherited = manager.mirror_inherited
         mirror_uncorrected = manager.mirror_uncorrected
+        mirror_projected_pairs = manager.mirror_projected_pairs
 
     # ── 6. Transition Rates Calculation ──────────────────────────────────────
     # Initial states against the spin of the couplings, for every spin (S = 1 included), before any rates
@@ -1167,6 +1180,8 @@ def _execute_pipeline(
             "projected_central": [i + 1 for i in mirror_projected_central],
             "inherited": [f"{i + 1}<-{t + 1}" for i, t in mirror_inherited],
             "uncorrected": [i + 1 for i in mirror_uncorrected],
+            # computed off-diagonal pairs projected on their s_i s_j parity part (count; 1-based pairs in the log)
+            "projected_pairs": len(mirror_projected_pairs),
         },
     }
 

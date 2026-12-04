@@ -201,7 +201,8 @@ def _summary(manager, ph_path, first, second, top: int, modes: list[int]) -> str
                 f"{central_e} central E diagonals projected "
                 f"(+{len(manager.mirror_projected_central) - central_e} central A), "
                 f"{len(manager.mirror_inherited)} even partners from their odd twin, "
-                f"{len(manager.mirror_uncorrected)} E diagonals uncorrected"
+                f"{len(manager.mirror_uncorrected)} E diagonals uncorrected, "
+                f"{len(manager.mirror_projected_pairs)} computed off-diagonal pairs projected"
             )
         for k, v in zip(_V_KEYS, v2):
             total = np.sum(v**2)

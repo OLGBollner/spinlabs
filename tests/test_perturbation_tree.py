@@ -274,6 +274,69 @@ def test_verify_setup_passes_clean_folder(tmp_path):
     assert problems == []
 
 
+def test_verify_setup_warns_on_a_tag_repeated_with_different_values(tmp_path):
+    incar = "LDMATRIX = .TRUE.\nISYM = 0\nENCUT = 520\nALGO = Normal ; ENCUT = 600 # later\n"
+    problems = _verify_folder(tmp_path, incar=incar)
+    assert problems == ["WARNING: input/INCAR: ENCUT is set 2 times with different values (line 3: 520, line 4: 600)"]
+
+
+def test_verify_setup_notes_a_tag_repeated_with_the_same_value(tmp_path, capsys, monkeypatch):
+    from spinlabs.vasp import verify
+    from spinlabs.vasp.verify import main
+
+    monkeypatch.setattr(verify, "offer_rescale", lambda *a, **k: None)  # the progress part needs real runs
+
+    problems = _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nISYM = 0\nldmatrix = .true.\n")
+    assert problems == ["NOTE: input/INCAR: LDMATRIX is set 2 times, each to .TRUE. (line 1: .TRUE., line 3: .true.)"]
+    assert main(tmp_path, []) == 0  # not a failure ...
+    assert "OK: setup looks consistent" not in capsys.readouterr().out  # ... but not an OK either
+
+
+def test_verify_setup_checks_the_sublevel_incars_for_repeated_tags(tmp_path):
+    from spinlabs.vasp.verify import tag_repeats
+
+    level = tmp_path / "input" / "sublevels" / "ms1"
+    level.mkdir(parents=True)
+    (tmp_path / "input" / "INCAR").write_text("LWAVE = .TRUE.\n")
+    (level / "INCAR").write_text("ALGO = None\nISMEAR = -2\nALGO = Normal\n")
+    assert tag_repeats(tmp_path) == [
+        "WARNING: input/sublevels/ms1/INCAR: ALGO is set 2 times with different values (line 1: None, line 3: Normal)"
+    ]
+
+
+def test_submit_check_stops_on_a_fail_with_its_reason(tmp_path, capsys):
+    from spinlabs.vasp.verify import submit_check
+
+    _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nALGO = None\nISYM = 0\n")
+    assert submit_check(tmp_path, "run_x.sh", ask=lambda q: pytest.fail("a FAIL is never asked about")) == 1
+    out = capsys.readouterr().out
+    assert "unable to start simulations: INCAR ALGO=None is not self-consistent" in out
+    assert "setup check passed" not in out
+
+
+@pytest.mark.parametrize("answer, code", [("y", 0), ("", 1), ("n", 1)])
+def test_submit_check_asks_before_starting_with_warnings(tmp_path, capsys, answer, code):
+    from spinlabs.vasp.verify import submit_check
+
+    _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nISYM = 0\nENCUT = 520\nENCUT = 600\n")
+    asked = []
+    assert submit_check(tmp_path, "run_x.sh", ask=lambda q: asked.append(q) or answer) == code
+    out = capsys.readouterr().out
+    assert asked and "ENCUT is set 2 times with different values" in out
+    assert ("unable to start simulations" in out) == (code == 1)
+
+
+def test_submit_check_passes_a_clean_folder_and_takes_placeholders_from_the_environment(tmp_path, capsys):
+    from spinlabs.vasp.verify import submit_check
+
+    script = "DEFECT=${{DEFECT:-<defect>}}\nBINARY={bin}\nPHONON_PATH={phon}\nSPINLABS_REPO={repo}\n"
+    _verify_folder(tmp_path, script=script)
+    assert submit_check(tmp_path, "run_x.sh", env={}, ask=lambda q: "n") == 1  # <defect> not filled
+    assert "placeholder not filled: <defect>" in capsys.readouterr().out
+    assert submit_check(tmp_path, "run_x.sh", env={"DEFECT": "NV_64"}, ask=pytest.fail) == 0
+    assert "setup check passed" in capsys.readouterr().out
+
+
 def test_verify_setup_flags_algo_none(tmp_path):
     problems = _verify_folder(tmp_path, incar="LDMATRIX = .TRUE.\nALGO = None\n")
     assert any(p.startswith("FAIL") and "ALGO=None" in p for p in problems)

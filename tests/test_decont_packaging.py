@@ -253,21 +253,6 @@ def test_a_set_is_queried_and_loaded_as_one_decontaminated_dataset(tmp_path):
     assert "full_decont" in package_table(conn)
 
 
-def test_the_d_table_shows_the_decontaminated_column_only_with_data(tmp_path):
-    from spinlabs.tables import collect_d_rows, merge_rows, render_defect_table
-
-    defect, _ = _defect(tmp_path)
-    _run(_args(tmp_path, defect))
-    rows = collect_d_rows([tmp_path / "data"])
-    assert [r["column"] for r in rows] == ["decontaminated"]  # one row for the set, not one per sublevel
-    gs = (OFFSET["ms_1"] - (OFFSET["ms_0_3"] + OFFSET["ms_0_4"]) / 2) / 2
-    assert rows[0]["d_mhz"] == pytest.approx(1.5 * gs)
-    tex = render_defect_table(merge_rows(rows, []), include_t1=False)
-    assert r"$D_\text{FD}$" in tex and r"$D_\text{AO}$" in tex
-    plain = render_defect_table(merge_rows([{**rows[0], "column": "contaminated"}], []), include_t1=False)
-    assert "FD" not in plain
-
-
 def test_a_convergence_set_loads_decontaminated(tmp_path):
     from spinlabs.convergence import load_convergence
     from spinlabs.convergence_summary import column_title

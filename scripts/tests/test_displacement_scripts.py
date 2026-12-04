@@ -80,6 +80,37 @@ def test_updated_tree_scripts_keep_the_displacement_their_runs_used(tmp_path, co
     assert _config(script, "PERT") == "0.1" and "MASS_WEIGHTED=" not in script.read_text()
 
 
+def test_options_after_the_folders_are_options_and_ground_state_scripts_are_updated(tmp_path):
+    tree = tmp_path / "SiV" / "first_order" / "pert_0.1" / "all_bands"
+    tree.mkdir(parents=True)
+    script = tree / "run_perturbation_first_order.sh"
+    script.write_text("#!/bin/sh\nDEFECT=SiV\nPERT=0.1\nDISPLACEMENT=normalized\n")
+    ground = tmp_path / "SiV" / "ZFS_AO" / "run_ground_state.sh"
+    ground.parent.mkdir()
+    ground.write_text("#!/bin/sh\n#SBATCH -t 4:00:00\nDEFECT=SiV\nbinary=/cfs/vasp_gam\n")
+    before = script.read_text(), ground.read_text()
+
+    r = _run("sh", SCRIPTS / "update_tree_scripts.sh", tmp_path / "SiV", "--dry-run")  # as typed on the cluster
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"== {script} -> {script}" in r.stdout and f"== {ground} -> {ground}" in r.stdout
+    assert (script.read_text(), ground.read_text()) == before  # a dry run changes nothing
+
+    r = _run("sh", SCRIPTS / "update_tree_scripts.sh", tmp_path / "SiV")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = ground.read_text()
+    assert "spinlabs.vasp.submit" in text and "ORDER=ground_state" in text
+    assert "#SBATCH -t 4:00:00" in text and _config(ground, "binary") == "/cfs/vasp_gam"
+    assert not (ground.parent / "verify_perturbation_setup.py").exists()  # not a tree
+
+
+def test_an_unknown_option_anywhere_is_refused(tmp_path):
+    (tmp_path / "SiV").mkdir()
+    r = _run("sh", SCRIPTS / "update_tree_scripts.sh", tmp_path / "SiV", "--dryrun")
+    assert r.returncode == 2 and "unknown option: --dryrun" in r.stderr
+
+
 def _defect(tmp_path):
     from pymatgen.core import Lattice, Structure
     from pymatgen.io.vasp.inputs import Poscar

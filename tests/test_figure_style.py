@@ -1,4 +1,4 @@
-"""The paper's figure style, shared by scripts/paper and the GUI's paper-style figure export."""
+"""The paper figure style (spinlabs.figure_style) and the GUI's paper-style figure export."""
 
 import matplotlib
 

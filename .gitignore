@@ -22,5 +22,5 @@ httk-sym/
 # Packaged raw data
 /data/
 figures
-experimental_data/
+/experimental_data/
 .claude/

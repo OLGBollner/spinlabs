@@ -26,12 +26,13 @@ second view.
 - Inside one tab the Summary has one column per selected **scheme** (AO, UO,
   full decont, or a non-standard folder key), as in the CLI summary figure. A defect with only a decont pack shows one column; NV 512 with AO and
   UO selected shows two.
-- The registry panel lists defect groups. Selecting one reveals the available
-  scheme folders with checkboxes and a per-scheme date dropdown (newest first).
-  Opening a group creates a tab, or focuses the tab already open for that group.
-  Changing the scheme selection updates that tab's columns.
-- Inside a tab the date dropdown of a column switches to another registered
-  date of the same scheme, across its date folders, in place.
+- The Data tab lists defect groups. **Open tab** opens the selected group as a
+  tab with every scheme at its newest date, or focuses the tab already open for
+  that group.
+- The View tab's **Schemes** box belongs to the open tab: every scheme of its
+  group (a PBE and an HSE06 set of one method are two schemes, the HSE06 one
+  labelled so) with a checkbox and a date dropdown (newest first). Ticking,
+  unticking or picking another registered date updates the tab's columns in place.
 - On launch the previous session's tabs are restored when their files still
   exist; otherwise only the newest defect group opens, with all of its latest
   available schemes checked.
@@ -201,9 +202,11 @@ sizes and methods in one graph, one colour per entry.
   earlier one, newest first, as the convergence date dropdowns do. Inside a
   comparison the *Date* dropdown under the entries switches the selected entry
   to another version of its setup in place (same colour and position).
-  Entries can be dragged to reorder them: legends follow the order and the
-  first entry is the T1-ratio reference; each entry keeps its colour (saved
-  with the session).
+  The entries are grouped by scheme (AO, UO, FD). Drag a scheme's row onto
+  another scheme to move all of its entries, or an entry onto another of its
+  scheme to reorder them. The list's order is the legends' order, and its top
+  shown entry is the reference of *T1 relative to the top shown entry*
+  (T1 / T1(reference)); each entry keeps its colour (saved with the session).
   *New comparison* opens a tab with the selected packages;
   *Add to comparison* adds them to the open comparison (a new one if none is
   open). An unregistered package can be added with *Add file…* in the tab.
@@ -229,14 +232,15 @@ sizes and methods in one graph, one colour per entry.
   defaults are those of `spinlabs run`.
 - **Experimental data** (`experimental_data/<defect>/*.csv`, read by
   `spinlabs.experimental`, found in the working directory or next to the
-  package's data tree) are drawn as open markers in the Rates and T1 views,
+  package's data tree, or in a folder chosen with *Folder…*; the layout is in
+  `templates/experimental_data/`) are drawn as open markers in the Rates and T1 views,
   for the defects in the comparison. Rates: Ω in the Δ1 panels (the
   m_s 1 → 0 rate) and γ in the Δ2 panels (1 → −1), in the +S row. T1: the
   measured T1 or 1/T1 series (an optically pumped polarization, so drawn
   for the lowest |m_s| only) and T1 of the chosen initial state solved from
   each source's Ω and γ (`t1_from_rates`). The *Experiment* box has a master
-  toggle and one checkbox per series (its marker shown); Jarmola et al.
-  (2012) S2 starts unticked, as in the paper figures. With one defect the
+  toggle and one checkbox per series (its marker shown); every series
+  starts ticked. With one defect the
   points are dark grey; with several each defect's points take the colour
   of its first entry. The choice is saved with the comparison, and Details
   lists every series with its range.

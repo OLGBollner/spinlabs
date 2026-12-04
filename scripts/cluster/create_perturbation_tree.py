@@ -13,6 +13,7 @@ from pathlib import Path
 from spinlabs.vasp import build_perturbation_tree, default_phonon
 from spinlabs.vasp.structures import add_displacement_args, displacement_from_args
 from spinlabs.logging_utils import configure_logging
+from spinlabs.methods import METHODS, folder_names
 
 
 def main() -> int:
@@ -35,7 +36,7 @@ def main() -> int:
         type=int,
         nargs="+",
         default=None,
-        help="1-based modes for the step-size convergence folders convergence_test_<all|occup>/ (required "
+        help=f"1-based modes for the step-size convergence folders ({folder_names('convergence', ('AO', 'UO'), legacy=True)}; required "
         "unless --no-convergence)",
     )
     ap.add_argument(
@@ -55,7 +56,8 @@ def main() -> int:
         type=Path,
         default=None,
         help="phonon data file (default: <out>/data/phonon_data.npz; "
-        "the runs always use a symmetrised file in <out>/data)",
+        "the runs use a symmetrised copy in <out>/data, or the file itself when it is already "
+        "symmetry-reduced, next to its full spectrum)",
     )
     ap.add_argument("--vasp-binary", type=Path, default=None, help="VASP binary baked into the sbatch scripts")
     ap.add_argument(
@@ -80,9 +82,10 @@ def main() -> int:
     ap.add_argument(
         "--full-decont",
         action="store_true",
-        help="full spin decontamination (Biktagirov): one basis full_decont/ from ZFS_hyp whose runs do an SCF "
+        help=f"full spin decontamination (Biktagirov): one basis {METHODS['full_decont'].basis}/ from "
+        f"{folder_names('ground_state', ('AO',), legacy=True)} whose runs do an SCF "
         "that saves the WAVECAR, then the ZFS of every spin sublevel (ms=S and each ms=S-1 spin flip) from it "
-        "with ALGO=None; convergence folder convergence_test_decont/",
+        f"with ALGO=None; convergence folder {METHODS['full_decont'].convergence}/",
     )
     ap.add_argument(
         "--array-jobs", type=int, default=10, help="number of SLURM array jobs to split the sweep into (default: 10)"

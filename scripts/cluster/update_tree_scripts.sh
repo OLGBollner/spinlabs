@@ -4,9 +4,11 @@
 #
 #     sh scripts/cluster/update_tree_scripts.sh [--displacement CONV | --no-mass-weighted] [--dry-run] <dir> ...
 #
+# The options may come before, between or after the folders.
 # <dir>: a defect folder or any folder below it; every job script under it is updated
 # (snapshots in .spinlabs-code/ are skipped): run_perturbation_{first,second}_order.sh of the
-# perturbation trees, and run_convergence.sh of the convergence_test_* folders. An older
+# perturbation trees, run_convergence.sh of the convergence_test_* folders and run_ground_state.sh
+# of the ground-state folders (ZFS_AO, ZFS_full, ...). An older
 # convergence script (a run_perturbation_*_order.sh with MODES and PERTS in a convergence* folder)
 # becomes run_convergence.sh. The original script is kept as <name>.bak (written once).
 # Each updated tree also gets the current verify_perturbation_setup.py.
@@ -20,20 +22,25 @@ set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DISP=""
 DRY=0
-while [ $# -gt 0 ]; do
-  case $1 in
+# options may stand anywhere among the folders: every argument is looked at, the folders are kept in order
+n=$#
+i=0
+while [ "$i" -lt "$n" ]; do
+  arg=$1; shift; i=$((i + 1))
+  case $arg in
     --no-mass-weighted) DISP=unweighted ;;
-    --displacement) shift; DISP=${1:-} ;;
+    --displacement)
+      [ "$i" -lt "$n" ] || { echo "--displacement needs a value: normalized, mass_weighted or unweighted" >&2; exit 2; }
+      DISP=$1; shift; i=$((i + 1)) ;;
     --dry-run) DRY=1 ;;
-    -*) echo "unknown option: $1" >&2; exit 2 ;;
-    *) break ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) set -- "$@" "$arg" ;;
   esac
-  shift
 done
 case $DISP in ''|normalized|mass_weighted|unweighted) ;; *) echo "unknown displacement: $DISP" >&2; exit 2 ;; esac
 [ $# -gt 0 ] || { echo "usage: $0 [--displacement CONV | --no-mass-weighted] [--dry-run] <dir> ..." >&2; exit 2; }
 
-find "$@" -path '*/.spinlabs-code' -prune -o -type f \( -name 'run_perturbation_*_order.sh' -o -name 'run_convergence.sh' \) -print | while read -r old; do
+find "$@" -path '*/.spinlabs-code' -prune -o -type f \( -name 'run_perturbation_*_order.sh' -o -name 'run_convergence.sh' -o -name 'run_ground_state.sh' \) -print | while read -r old; do
   dir=$(dirname "$old")
   name=$(basename "$old")
   case $dir in
@@ -75,6 +82,10 @@ find "$@" -path '*/.spinlabs-code' -prune -o -type f \( -name 'run_perturbation_
   [ -e "$old.bak" ] || cp -p "$old" "$old.bak"  # keep the first original
   mv "$tmp" "$target"
   [ "$old" = "$target" ] || rm -f "$old"  # an older convergence script now lives on as run_convergence.sh (and .bak)
+  if [ "$name" = run_ground_state.sh ]; then  # a ground-state folder: no tree, no displacement
+    echo "updated $target"
+    continue
+  fi
   cp "$REPO/src/spinlabs/vasp/templates/verify_perturbation_setup.py" "$dir/"
   echo "updated $target (DISPLACEMENT=$(sed -n 's/^DISPLACEMENT=\([^ ]*\).*/\1/p' "$target")) and its verify_perturbation_setup.py"
 done

@@ -16,8 +16,9 @@ from spinlabs.methods import METHODS, normalize_calc_method
 from spinlabs.models import ZFSTensor, apply_spin_correction, spin_correction_scale
 from spinlabs.parsers import parse_outcar_zfs
 
-# folder names the ground-state ZFS runs have (spinlabs init zfs), legacy ones included
-_FOLDER_METHODS = {"ZFS_AO": "AO", "ZFS_hyp": "AO", "ZFS_UO": "UO", "ZFS_occup": "UO", "ZFS_full": "full_decont"}
+# folder names the ground-state ZFS runs have (spinlabs init zfs): each method's, its legacy and its HSE06 one
+_FOLDER_METHODS = {name: m.key for m in METHODS.values()
+                   for name in (m.ground_state, *m.legacy_ground_state, m.hse_ground_state)}
 
 
 @dataclass

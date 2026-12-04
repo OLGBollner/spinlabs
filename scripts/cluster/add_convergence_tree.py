@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """add_convergence_tree.py -- add step-size convergence folders to an existing defect folder.
 
-Creates <defect>/convergence_test_all/ and convergence_test_occup/ (input/ from ZFS_hyp and
-ZFS_occup, and run_convergence.sh; with --full-decont convergence_test_decont/ from ZFS_hyp) next to the perturbation trees, as create_perturbation_tree.py
-does for a new defect. The displacement defaults to the one the defect's trees use, so the
+Creates the defect's convergence folders (spinlabs.methods.convergence_dir: input/ from the method's ground-state
+folder, spinlabs.methods.ground_state_dir, and run_convergence.sh; with --full-decont the full-decontamination one
+from the all-orbital ground state) next to the perturbation trees, as create_perturbation_tree.py does for a new defect. The displacement defaults to the one the defect's trees use, so the
 convergence runs match them, and the VASP binary to the one their job scripts name.
 
 Thin CLI wrapper; the logic lives in spinlabs.vasp.trees (build_convergence_tree).
@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from spinlabs.logging_utils import configure_logging
+from spinlabs.methods import METHODS, folder_names
 from spinlabs.vasp import default_phonon
 from spinlabs.vasp.structures import add_displacement_args, displacement_from_args
 from spinlabs.vasp.trees import (
@@ -30,7 +31,7 @@ from spinlabs.vasp.trees import (
 def main() -> int:
     configure_logging()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("output", type=Path, help="defect folder (holds ZFS_hyp/, ZFS_occup/ and its trees)")
+    ap.add_argument("output", type=Path, help=f"defect folder (holds {folder_names('ground_state', ('AO', 'UO'), legacy=True)} and its trees)")
     ap.add_argument("--modes", type=int, nargs="+", required=True, help="1-based modes to run, e.g. 13 62 231 378")
     steps = ap.add_mutually_exclusive_group(required=True)
     steps.add_argument("--steps", type=float, nargs="+", help="step sizes, each run at -s and +s, e.g. 0.025 0.05")
@@ -46,7 +47,8 @@ def main() -> int:
     ap.add_argument(
         "--full-decont",
         action="store_true",
-        help="convergence_test_decont/ from ZFS_hyp, running the full spin decontamination (see "
+        help=f"{METHODS['full_decont'].convergence}/ from {folder_names('ground_state', ('AO',), legacy=True)}, "
+        "running the full spin decontamination (see "
         "create_perturbation_tree.py --full-decont)",
     )
     args = ap.parse_args()

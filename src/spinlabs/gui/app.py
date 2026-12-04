@@ -602,7 +602,6 @@ class ConvergenceApp:
         self._production_setups: dict[str, list[ProductionPackage]] = {}
         self._production_choice: dict[str, str] = {}
         self._comparison_count = 0
-        self._scheme_vars: dict[str, tuple[tk.BooleanVar, tk.StringVar]] = {}
         self._syncing = False
         self._restoring = False
         self._closed = False
@@ -672,7 +671,7 @@ class ConvergenceApp:
         self.filter_displacement = tk.StringVar(value="All")
         self.latest_only = tk.BooleanVar(value=True)
         self.filter_kind = tk.StringVar(value="All")
-        self.paper_figures = tk.BooleanVar(value=self.state.paper_figures)  # Save figure: the paper's style  # Data tab: All, Convergence or Production (DATA_KINDS)
+        self.paper_figures = tk.BooleanVar(value=self.state.paper_figures)  # Save figure: the paper style  # Data tab: All, Convergence or Production (DATA_KINDS)
         self.forward_var = tk.BooleanVar(value=True)
         self.central_var = tk.BooleanVar(value=False)
         self.display_var = tk.StringVar(value="Norm")
@@ -756,7 +755,7 @@ class ConvergenceApp:
         save_button.configure(menu=save_menu)
         self._save_menu = save_menu
         save_button.pack(side=tk.LEFT, padx=(0, 2))
-        self._tip(save_button, "Save the current view as a PNG, SVG or PDF figure: in the paper figures' style "
+        self._tip(save_button, "Save the current view as a PNG, SVG or PDF figure: in the paper style "
                                "(fonts, line widths, journal column width, panel letters) by default, or in the "
                                "CLI's style with Paper style unticked.")
         csv_button = ttk.Button(bar, text="Export CSV", command=self.export_csv)
@@ -872,14 +871,13 @@ class ConvergenceApp:
         self.data_tree.bind("<<TreeviewSelect>>", lambda _e: self._on_data_select())
         self.data_tree.bind("<Double-1>", self._on_data_double_click)
 
-        # convergence actions: the selected group's schemes, open as a pack tab
+        # convergence actions: open the selected group as a pack tab (its schemes are chosen in the View tab)
         self.conv_actions = ttk.Frame(tab, style="Card.TFrame")
-        self.schemes_frame = ttk.LabelFrame(self.conv_actions, text="Schemes")
-        self.schemes_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
-        open_update = ttk.Button(self.conv_actions, text="Open / update tab", command=self.open_selected_group,
-                                 style="Accent.TButton")
-        open_update.pack(fill=tk.X, padx=6, pady=(6, 2))
-        self._tip(open_update, "Open the checked schemes as a new defect tab, or update its existing columns.")
+        open_tab = ttk.Button(self.conv_actions, text="Open tab", command=self.open_selected_group,
+                              style="Accent.TButton")
+        open_tab.pack(fill=tk.X, padx=6, pady=(6, 2))
+        self._tip(open_tab, "Open the selected defect group as a tab with every scheme at its newest date, or go "
+                            "to its tab if it is open. Choose the schemes and dates in the View tab.")
 
         # production actions: the version of the selected setup, new comparison / add to one
         self.prod_actions = ttk.Frame(tab, style="Card.TFrame")
@@ -935,9 +933,7 @@ class ConvergenceApp:
         else:
             kind = self._data_actions or ("prod" if self.filter_kind.get() == "Production" else "conv")
         self._show_data_actions(kind)
-        if kind == "conv":
-            self._show_group_schemes()
-        else:
+        if kind == "prod":
             self._sync_production_date()
 
     def _on_data_double_click(self, event) -> None:
@@ -1053,6 +1049,7 @@ class ConvergenceApp:
             date += f"  [{len(versions)}]"
         if package.sublevel:  # an FD set's AO data (its m_s = S sublevel)
             method = f"{method} (FD)"
+        method = f"{method}{package.functional_tag}"
         return (defect, cell or "", method, f"{step:g}" if package.step is not None else "", date)
 
     def _sync_production_date(self) -> None:
@@ -1180,7 +1177,7 @@ class ConvergenceApp:
         self.display_combo.pack(fill=tk.X, padx=6, pady=4)
         self._tip(self.display_combo, "Norm shows the usual norm summary. Coupling channels shows V_Δ0, V_Δ±1 and V_Δ±2 separately for every mode.")
 
-        columns = ttk.LabelFrame(content, text="Columns and dates")
+        columns = ttk.LabelFrame(content, text="Schemes")
         columns.pack(fill=tk.X, padx=6, pady=4)
         self.columns_frame = ttk.Frame(columns, style="Card.TFrame")
         self.columns_frame.pack(fill=tk.X, padx=4, pady=4)
@@ -1190,10 +1187,6 @@ class ConvergenceApp:
         self._column_combo = ttk.Combobox(columns, textvariable=self.active_column_var, state="readonly")
         self._column_combo.pack(fill=tk.X, padx=6, pady=4)
         self._tip(self._column_combo, "Choose which scheme column Mode detail and the Details report use.")
-        ttk.Label(
-            columns, text="Change columns in the Data tab: select the group, then Open / update.",
-            wraplength=320, style="CardMuted.TLabel",
-        ).pack(anchor=tk.W, padx=6, pady=(0, 6))
 
         self._build_modes_section(content)
 
@@ -1418,65 +1411,16 @@ class ConvergenceApp:
         key = self.selected_group_key()
         return self._group_by_row.get(key) if key else None
 
-    def _show_group_schemes(self) -> None:
-        for child in self.schemes_frame.winfo_children():
-            child.destroy()
-        group = self._selected_group()
-        self._scheme_vars = {}
-        if group is None:
-            ttk.Label(self.schemes_frame, text="Select a defect group", style="CardMuted.TLabel").pack(
-                anchor=tk.W, padx=6, pady=6
-            )
-            return
-        # The tree filter may be "latest only"; the tab still offers every date.
-        full = self.catalog.group(group.key, latest_only=False) or group
-        open_tab = self.tabs.get(group.key)
-        open_columns = {c.scheme.id: c.date for c in open_tab.columns} if open_tab else {}
-        for row, scheme in enumerate(full.schemes):
-            check = tk.BooleanVar(value=(scheme.id in open_columns) if open_columns else True)
-            date = tk.StringVar(value=open_columns.get(scheme.id, scheme.latest.date))
-            label = scheme.label + ("  ⚠ no Q=0" if scheme.has_q0 is False else "")
-            scheme_check = ttk.Checkbutton(
-                self.schemes_frame, text=label, variable=check, command=lambda g=group: self._scheme_changed(g)
-            )
-            scheme_check.grid(row=row, column=0, sticky="w", padx=4, pady=2)
-            self._tip(scheme_check, "Include this convergence scheme as a Summary column in the tab.")
-            combo = ttk.Combobox(
-                self.schemes_frame, textvariable=date, state="readonly", width=12,
-                values=[item.date for item in scheme.dates],
-            )
-            combo.grid(row=row, column=1, sticky="ew", padx=4, pady=2)
-            self._tip(combo, "Choose which registered file/date of this scheme the column uses.")
-            combo.bind("<<ComboboxSelected>>", lambda _e, g=group: self._scheme_changed(g))
-            self.schemes_frame.columnconfigure(1, weight=1)
-            self._scheme_vars[scheme.id] = (check, date)
-
-    def _scheme_changed(self, group: Group) -> None:
-        """Live-update an already open tab when its scheme checkboxes/dates change."""
-        if group.key not in self.tabs:
-            return
-        spec = [
-            (scheme_id, date.get())
-            for scheme_id, (check, date) in self._scheme_vars.items()
-            if check.get()
-        ]
-        if spec:
-            self.open_group(group, spec)
-
     def open_selected_group(self) -> None:
         group = self._selected_group()
         if group is None:
             messagebox.showinfo("No group", "Select a defect group first.")
             return
-        spec = [
-            (scheme_id, date.get())
-            for scheme_id, (check, date) in self._scheme_vars.items()
-            if check.get()
-        ]
-        if not spec:
-            messagebox.showinfo("No schemes", "Select at least one ZFS scheme.")
+        existing = self.tabs.get(group.key)
+        if existing is not None:
+            self._select_tab(existing)
             return
-        self.open_group(group, spec)
+        self.open_group(group)  # every scheme at its newest date; the View tab's Schemes box changes them
 
     def open_group(self, group: Group, columns_spec: list[tuple[str, str]] | None = None) -> None:
         # The checked schemes define the opening columns; the tab then knows every date.
@@ -1702,30 +1646,47 @@ class ConvergenceApp:
             self._syncing = False
 
     def _rebuild_column_dates(self, tab: PackTab) -> None:
+        """The Schemes box: every scheme of the tab's defect group, checked when it is a Summary column, with
+        the date (registered file) it uses; a change updates the tab at once."""
         for child in self.columns_frame.winfo_children():
             child.destroy()
-        for row, column in enumerate(tab.columns):
-            ttk.Label(self.columns_frame, text=column.label, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=2, pady=1
-            )
-            var = tk.StringVar(value=column.date)
-            combo = ttk.Combobox(
-                self.columns_frame, textvariable=var, state="readonly", width=12,
-                values=[item.date for item in column.scheme.dates],
-            )
+        open_columns = {c.scheme.id: c.date for c in tab.columns}
+        choices: dict[str, tuple[tk.BooleanVar, tk.StringVar]] = {}
+        for row, scheme in enumerate(tab.group.schemes):
+            check = tk.BooleanVar(value=scheme.id in open_columns)
+            date = tk.StringVar(value=open_columns.get(scheme.id, scheme.latest.date))
+            label = scheme.label + ("  ⚠ no Q=0" if scheme.has_q0 is False else "")
+            box = ttk.Checkbutton(self.columns_frame, text=label, variable=check,
+                                  command=lambda: self._schemes_changed(tab, choices))
+            box.grid(row=row, column=0, sticky="w", padx=2, pady=1)
+            self._tip(box, "Show this convergence scheme as a Summary column of the tab.")
+            combo = ttk.Combobox(self.columns_frame, textvariable=date, state="readonly", width=12,
+                                 values=[item.date for item in scheme.dates])
             combo.grid(row=row, column=1, sticky="ew", padx=2, pady=1)
-            self._tip(combo, "Switch this Summary column to another registered file/date of the same scheme.")
-            combo.bind("<<ComboboxSelected>>", lambda _e, c=column, v=var: self._change_date(c, v.get()))
+            self._tip(combo, "Which registered file (date) of this scheme the column uses.")
+            combo.bind("<<ComboboxSelected>>", lambda _e: self._schemes_changed(tab, choices))
+            choices[scheme.id] = (check, date)
         self.columns_frame.columnconfigure(1, weight=1)
 
-    def _change_date(self, column: ColumnState, date: str) -> None:
-        tab = self._pack_tab
-        if tab is None or date == column.date:
+    def _schemes_changed(self, tab: PackTab, choices: dict[str, tuple[tk.BooleanVar, tk.StringVar]]) -> None:
+        """Apply the Schemes box to its tab: the checked schemes at their chosen dates, in the box's order."""
+        spec = [(scheme_id, date.get()) for scheme_id, (check, date) in choices.items() if check.get()]
+        if not spec:
+            messagebox.showinfo("No schemes", "A tab shows at least one scheme.")
+            self._rebuild_column_dates(tab)  # back to the tab's columns
             return
-        spec = [(c.scheme.id, date if c is column else c.date) for c in tab.columns]
-        tab.set_columns(spec)
+        if spec == [(c.scheme.id, c.date) for c in tab.columns]:
+            return
+        try:
+            tab.set_columns(spec)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable pack is reported, the tab stays as it was
+            LOGGER.exception("cannot update tab %s", tab.group.title)
+            messagebox.showerror("Cannot open pack", f"{tab.group.title}\n\n{exc}")
+            self._rebuild_column_dates(tab)
+            return
         self._sync_controls_to_tab(tab)
         tab.render_current()
+        self._save_state()
 
     def _on_view_control(self, *_args) -> None:
         if self._syncing:
@@ -1916,7 +1877,7 @@ class ConvergenceApp:
 
     def save_figure(self, fmt: str = "png") -> None:
         """Write the figure rebuilt for a file (not the stretched on-screen one) in the chosen format: in the
-        paper figures' style (spinlabs.figure_style) unless Paper style is off, then the CLI's."""
+        paper style (spinlabs.figure_style) unless Paper style is off, then the CLI's."""
         tab = self.active_tab
         if tab is None:
             return
@@ -1969,11 +1930,13 @@ class ConvergenceApp:
         self.set_status(f"Saved table: {path}")
 
     def about(self) -> None:
+        from spinlabs import registry  # the database ensure_db opens
+
         messagebox.showinfo(
             "About",
             "spinlabs convergence viewer\n\n"
             "Norm and V_{Δn} coupling-channel convergence plots.\n"
-            "Registry data: ~/.spinlabs/registry.db",
+            f"Registry data: {registry.REGISTRY_PATH}",
         )
 
     # -- persistence -------------------------------------------------------

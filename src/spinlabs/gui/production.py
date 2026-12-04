@@ -29,11 +29,12 @@ import threading
 import numpy as np
 
 from spinlabs import pipeline, registry
+from spinlabs.methods import FUNCTIONAL_PBE
 from spinlabs.models import PhononSpectrum, SpinPhononCouplingData
 from spinlabs.relaxation_dynamics import init_populations
 from spinlabs.spin import direction_key, spin_projections
 from spinlabs.transition_rate import TransitionRate
-from spinlabs.utils import MathUtils, resolve_path
+from spinlabs.utils import MathUtils
 
 # Channel -> (first-order key, second-order key) of a coupling file; the names of convergence_channels
 CHANNELS = ("d0", "d1", "d2")
@@ -103,6 +104,13 @@ class ProductionPackage:
     # The AO dataset of a full-decontamination set: its high-spin sublevel file (e.g. ms_1), the m_s = S
     # determinant with the AO occupations, here on its own as an AO package (central differences, the set's step)
     sublevel: str | None = None
+    # PBE or HSE06 (registry functional; rows from before it are PBE): one setup per functional, never mixed
+    functional: str = FUNCTIONAL_PBE
+
+    @property
+    def functional_tag(self) -> str:
+        """" HSE06" for a non-PBE package, "" for PBE: the labels name a functional other than the default."""
+        return "" if self.functional == FUNCTIONAL_PBE else f" {self.functional}"
 
     @property
     def key(self) -> str:
@@ -110,7 +118,8 @@ class ProductionPackage:
 
     @property
     def setup(self) -> tuple:
-        """What the registry groups versions by: defect, cell, canonical method and step."""
+        """What the registry groups versions by: defect, cell, canonical method and step (and the functional,
+        in setup_key)."""
         return (self.defect, self.cell or 0, str(registry._canonical(self.method) or ""),
                 self.step if self.step is not None else float("nan"))
 
@@ -118,21 +127,22 @@ class ProductionPackage:
     def setup_key(self) -> str:
         defect, cell, method, step = self.setup
         source = "|FD" if self.sublevel else ""  # an FD set's AO data: its own setup, apart from AO packages
-        return f"{defect}|{cell}|{method}|{step:g}{source}"
+        functional = "" if self.functional == FUNCTIONAL_PBE else f"|{self.functional}"  # PBE keys as before
+        return f"{defect}|{cell}|{method}|{step:g}{source}{functional}"
 
     @property
     def setup_label(self) -> str:
         defect, cell, method, step = self.setup
         cell_text = f" ({cell})" if cell else ""
         step_text = f" {step:g}" if self.step is not None else ""
-        return f"{defect}{cell_text} {method or '?'}{step_text}"
+        return f"{defect}{cell_text} {method or '?'}{step_text}{self.functional_tag}"
 
     @property
     def label(self) -> str:
         cell = f" ({self.cell})" if self.cell else ""
         step = f" {self.step:g}" if self.step is not None else ""
         source = f" (FD {self.sublevel})" if self.sublevel else ""
-        return f"{self.defect}{cell} {self.method or '?'}{step}{source}"
+        return f"{self.defect}{cell} {self.method or '?'}{step}{source}{self.functional_tag}"
 
     @property
     def long_label(self) -> str:
@@ -163,12 +173,13 @@ def production_packages(conn=None, *, complete_only: bool = True) -> list[Produc
     """
     conn = conn or registry.ensure_db()
     rows = conn.execute(
-        "SELECT id, kind, path, defect, cell_size, calc_method, pert_scale, pert_order, spin_sublevel FROM files "
+        "SELECT id, kind, path, defect, cell_size, calc_method, pert_scale, pert_order, spin_sublevel, functional "
+        "FROM files "
         "WHERE kind IN ('packaged_zfs', 'packaged_zfs_sublevel')"
     ).fetchall()
     out: dict[str, ProductionPackage] = {}
     sublevel_files: dict[str, list[tuple]] = {}  # set folder -> (file, sublevel, row id, complete) of its files
-    for row_id, kind, path, defect, cell, method, step, pert_order, sublevel in rows:
+    for row_id, kind, path, defect, cell, method, step, pert_order, sublevel, functional in rows:
         complete = _has_second_order(pert_order)
         path = Path(path)
         if kind == "packaged_zfs_sublevel":
@@ -188,6 +199,7 @@ def production_packages(conn=None, *, complete_only: bool = True) -> list[Produc
             path=path, defect=str(defect or "?"), cell=int(cell) if cell else None, method=method, step=step,
             date=_date_of(path), complete=complete and (previous is None or previous.complete),
             registered=max(int(row_id), previous.registered if previous else 0),
+            functional=functional or FUNCTIONAL_PBE,
         )
     # Each full-decontamination set's AO data: its high-spin sublevel file on its own
     for folder, files in sublevel_files.items():
@@ -198,7 +210,8 @@ def production_packages(conn=None, *, complete_only: bool = True) -> list[Produc
         path, name = high
         row_id, complete = next((r, c) for f, _n, r, c in files if f == path)
         out[str(path)] = ProductionPackage(path=path, defect=fd.defect, cell=fd.cell, method="AO", step=fd.step,
-                                           date=fd.date, complete=complete, registered=row_id, sublevel=name)
+                                           date=fd.date, complete=complete, registered=row_id, sublevel=name,
+                                           functional=fd.functional)
     # Filtered after a decontamination set's sublevel files are merged: one first-order-only file makes the set
     # incomplete
     packages = [p for p in out.values() if p.complete or not complete_only]
@@ -236,7 +249,7 @@ def _high_spin_file(files: list[tuple[Path, str | None]]) -> tuple[Path, str] | 
 
 
 def production_setups(packages: list[ProductionPackage]) -> dict[str, list[ProductionPackage]]:
-    """The packages grouped by setup (defect, cell, method, step) as the registry groups them, each group
+    """The packages grouped by setup (defect, cell, method, step, functional) as the registry groups them, each group
     newest first: its first package is the latest data for that setup (registry ``--latest``)."""
     groups: dict[str, list[ProductionPackage]] = {}
     for package in packages:
@@ -307,10 +320,7 @@ def package_digest(path: Path) -> str:
 
 # ---------------------------------------------------------------------------------------------------- experiment
 
-EXPERIMENT_DIRNAME = "experimental_data"  # <root>/experimental_data/<defect>/*.csv (spinlabs.experimental)
-# Series a new comparison leaves unticked, as the paper figures do: Jarmola et al. (2012) S2 (plot_t1_vs_experiment
-# EXPERIMENT_EXCLUDE; M2 "S2 present but not used")
-EXPERIMENT_OFF_BY_DEFAULT = ("NV/Jarmola_2012/S2",)
+# <root>/experimental_data/<defect>/*.csv: spinlabs.experimental
 
 
 @dataclass(frozen=True)
@@ -318,8 +328,8 @@ class ExperimentSeries:
     """One digitized experimental series of a defect, in K and Hz (rates) or s (T1)."""
 
     defect: str
-    source: str  # the CSV's file name, e.g. Jarmola_2012
-    label: str  # the series name in the CSV, e.g. S8, omega
+    source: str  # the CSV's file name, e.g. Author_2000
+    label: str  # the series name in the CSV, e.g. sample_a, omega
     kind: str  # "relaxation" (T1 or 1/T1 of a polarized state), "omega" (0 <-> +-1) or "gamma" (+1 <-> -1)
     citation: str
     x: np.ndarray  # K
@@ -339,15 +349,9 @@ def experiment_folder(defect: str, near: Path | None = None, root: str | Path | 
     """``experimental_data/<defect>`` in the working directory or a parent of ``near`` (the package: the data
     tree lives next to it in the repository). ``root``: an experimental-data folder chosen instead (holding one
     ``<defect>/`` folder per defect); only that one is looked in."""
-    if root is not None:
-        folder = resolve_path(root) / defect
-        return folder if folder.is_dir() else None
-    roots = [Path.cwd()] + (list(Path(near).resolve().parents) if near is not None else [])
-    for root in roots:
-        folder = root / EXPERIMENT_DIRNAME / defect
-        if folder.is_dir():
-            return folder
-    return None
+    from spinlabs.experimental import find_experiment_folder
+
+    return find_experiment_folder(defect, near=near, root=root)
 
 
 def experimental_series(defect: str, near: Path | None = None, root: str | Path | None = None) -> list[ExperimentSeries]:
@@ -741,10 +745,12 @@ class ProductionSession:
         return out
 
     def compute_spectral_map(self, settings: Settings) -> dict:
-        """J2(w_x, w_y) per channel: (w grid, w grid, density), zero-gap pairs left out as in the rates."""
+        """J2(w_x, w_y) per channel: (w grid, w grid, density) of the pairs the rate integrates: without the
+        zero-gap pairs, unless the pair treatment keeps them (pipeline.zero_gap_pairs_left_out)."""
         c = self.get("couplings", settings)
         sigma = float(settings.sigma)
-        zero_gap = TransitionRate.symmetry_zero_gap_pairs(len(c.frequencies), c.deg_groups)
+        groups, n = self._rate_groups(c, settings), len(c.frequencies)
+        zero_gap = TransitionRate.symmetry_zero_gap_pairs(n, groups) if groups is not None else np.zeros((n, n), bool)
         res = min(0.5, sigma / 4)
         out = {}
         for channel in CHANNELS:
@@ -755,6 +761,12 @@ class ProductionSession:
         return out
 
     # -- rates and T1 -----------------------------------------------------------------------------------
+
+    @staticmethod
+    def _rate_groups(c: Couplings, settings: Settings):
+        """The degenerate groups the rate leaves the zero-gap pairs of out (TransitionRate.get_line_spectral_density),
+        or None when the pair treatment keeps them."""
+        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs) else None
 
     def compute_rates(self, settings: Settings) -> Rates:
         c = self.get("couplings", settings)
@@ -768,7 +780,7 @@ class ProductionSession:
             try:
                 series = pipeline.rate_series(
                     c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
-                    degenerate_groups=c.deg_groups, direct=direct, spectrum=spectrum, b_field_mt=b_field,
+                    degenerate_groups=self._rate_groups(c, settings), direct=direct, spectrum=spectrum, b_field_mt=b_field,
                 )
             except Exception as exc:  # noqa: BLE001 -- a spectrum the Debye fit cannot use
                 if direct != "debye":
@@ -777,7 +789,7 @@ class ProductionSession:
                 direct = "gaussian"
                 series = pipeline.rate_series(
                     c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
-                    degenerate_groups=c.deg_groups, direct=direct, b_field_mt=b_field,
+                    degenerate_groups=self._rate_groups(c, settings), direct=direct, b_field_mt=b_field,
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             arrays = {f"{p}:{d}": np.asarray(v, dtype=float) for p, by_d in series.rates.items() for d, v in by_d.items()}

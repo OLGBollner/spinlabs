@@ -162,7 +162,7 @@ def reference_outcar(run_dir: Path) -> Path | None:
     Tree runs sit at <defect>/<order>/pert_<x>/<basis>/runs/<modes>, convergence runs at
     <defect>/convergence_test_<method>/runs/<mode>_pert_<p>; new and legacy folder names alike.
     """
-    from spinlabs.methods import METHODS, ground_state_dir, method_of_folder
+    from spinlabs.methods import METHODS, ground_state_dir, is_hse_folder, method_of_folder
 
     run_dir = Path(run_dir).resolve()
     basis = run_dir.parent.parent
@@ -170,13 +170,14 @@ def reference_outcar(run_dir: Path) -> Path | None:
     if method is None:
         return None
     m = METHODS[method]
-    if basis.name in (m.convergence, *m.legacy_convergence):
+    if basis.name in (m.convergence, *m.legacy_convergence, m.hse_convergence):
         defect = basis.parent
     elif len(basis.parents) >= 3:
         defect = basis.parents[2]
     else:
         return None
-    outcar = ground_state_dir(defect, method) / "OUTCAR"
+    # an HSE06 tree or convergence folder (AO_HSE, convergence_test_FD_HSE, ...) checks against its HSE ground state
+    outcar = ground_state_dir(defect, method, hse=is_hse_folder(basis.name)) / "OUTCAR"
     return outcar if outcar.is_file() else None
 
 

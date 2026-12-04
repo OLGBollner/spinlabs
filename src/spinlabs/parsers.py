@@ -15,6 +15,7 @@ except ImportError:
 
 
 from spinlabs.constants import CONSTANTS
+from spinlabs.methods import FUNCTIONAL_HSE, FUNCTIONAL_PBE
 from spinlabs.models import PerturbationEntry, PhononSpectrum, RawZFSData, ZFSTensor, normalize_calc_method
 
 from spinlabs.logging_utils import get_logger
@@ -589,9 +590,11 @@ def parse_zfs_simulation_dataset(
     calc_method: str | None = None,
     zfs_folder: str | None = None,
     verbose: bool = False,
+    hse: bool = False,
 ) -> RawZFSData:
     """
-    Parses an entire simulation directory structure:
+    Parses an entire simulation directory structure (``hse``: the HSE06 tree <method>_HSE and its ground state
+    ZFS_<method>_HSE, the result marked functional HSE06):
     - Extracts defect name, cell size, and perturbation scale from directory paths
     - Reads the unperturbed ground-state ZFS tensor
     - Reads all 1D or 2D perturbed calculations
@@ -623,13 +626,14 @@ def parse_zfs_simulation_dataset(
     defect_folder = sim_path.parent.parent
     # an explicit folder wins unless it is just a ground-state name (new or legacy), which resolves to the one there
     zfs_dir = (defect_folder / zfs_folder if zfs_folder and not is_ground_state_dir(zfs_folder)
-               else ground_state_dir(defect_folder, calc_method))
+               else ground_state_dir(defect_folder, calc_method, hse=hse))
     relaxed_outcar = zfs_dir / "OUTCAR"
     ground_state_zfs = parse_outcar_zfs(relaxed_outcar)
     if ground_state_zfs is None:
         raise ValueError(f"Relaxed ZFS tensor not found in: {relaxed_outcar}")
 
-    search_path = basis_dir(sim_path, calc_method)  # the tree: AO/ or UO/ (or all_bands/, defect_band_approx/)
+    # the tree: AO/ or UO/ (or all_bands/, defect_band_approx/); HSE06: AO_HSE/ or UO_HSE/
+    search_path = basis_dir(sim_path, calc_method, hse=hse)
     # The runs' input/INCAR fixes the spin (S = NUPDOWN / 2), which sets the
     # defect-band correction factor; the ground-state ZFS run is the fallback.
     spin, spin_source = defect_spin(search_path / "input", relaxed_outcar.parent)
@@ -667,6 +671,7 @@ def parse_zfs_simulation_dataset(
         first_order=first_order,
         second_order=second_order,
         metadata={"calc_method": calc_method, "sim_path": str(sim_path)},
+        functional=FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE,
     )
     # Apply the spin correction here so every consumer of parsed sim-folder
     # data sees corrected tensors, matching RawZFSData.load for npz files.
@@ -675,8 +680,7 @@ def parse_zfs_simulation_dataset(
     return data
 
 
-DECONT_BASIS = "full_decont"  # spinlabs.methods: METHODS["full_decont"].basis
-DECONT_GROUND_STATE = "ZFS_full"  # METHODS["full_decont"].ground_state
+DECONT_BASIS = "full_decont"  # the spinlabs.methods METHODS key; its folders come from basis_dir / ground_state_dir
 
 
 def decont_sublevels(tree: str | Path) -> list[str]:
@@ -691,18 +695,22 @@ def parse_decont_dataset(
     max_workers: int = 4,
     *,
     verbose: bool = False,
+    hse: bool = False,
 ) -> dict[str, RawZFSData]:
-    """One RawZFSData per spin sublevel of a full-decontamination tree, ``<sim_folder>/full_decont``.
+    """One RawZFSData per spin sublevel of a full-decontamination tree, ``basis_dir(sim_folder, "full_decont",
+    hse)`` (the METHODS basis folder of the functional).
 
     ``sim_folder`` is ``<defect>/<order>/pert_<p>``. Each sublevel's tensors come from
-    ``runs/<run>/<sublevel>/OUTCAR`` and its ground state from the defect's
-    ``ZFS_full/<sublevel>/OUTCAR``, shared by every tree of the defect. Only runs with a ZFS
-    tensor in every sublevel are kept, so all sublevels hold the same modes; the others are
+    ``runs/<run>/<sublevel>/OUTCAR`` and its ground state from ``<ground>/<sublevel>/OUTCAR``,
+    ground = ``ground_state_dir(defect, "full_decont", hse)``, shared by every tree of the defect. Only runs
+    with a ZFS tensor in every sublevel are kept, so all sublevels hold the same modes; the others are
     logged. ``spin`` is S of the high-spin state (NUPDOWN / 2 of the tree's input/INCAR).
-    ValueError when the tree has no sublevels or ZFS_full lacks a sublevel's tensor.
+    ValueError (naming the folder) when the tree has no sublevels or the ground state lacks a sublevel's tensor.
     """
+    from spinlabs.methods import basis_dir, ground_state_dir
+
     sim_path = Path(sim_folder)
-    tree = sim_path / DECONT_BASIS
+    tree = basis_dir(sim_path, DECONT_BASIS, hse=hse)
     sublevels = decont_sublevels(tree)
     if not sublevels:
         raise ValueError(f"no spin sublevels (input/sublevels/*) in {tree}")
@@ -710,7 +718,7 @@ def parse_decont_dataset(
     defect, cell_size = split_defect_folder_name(defect_folder.name)
     pert_scale = float(sim_path.name.split("_")[1])
     order = order if order is not None else sim_folder_order(sim_path)
-    ground_dir = defect_folder / DECONT_GROUND_STATE
+    ground_dir = ground_state_dir(defect_folder, DECONT_BASIS, hse=hse)
     ground = {lv: parse_outcar_zfs(ground_dir / lv / "OUTCAR") for lv in sublevels}
     missing = [lv for lv, zfs in ground.items() if zfs is None]
     if missing:
@@ -746,6 +754,7 @@ def parse_decont_dataset(
             second_order=entries if order == 2 else {},
             metadata={"calc_method": DECONT_BASIS, "sim_path": str(sim_path), "ground_state": str(ground_dir / lv)},
             spin_sublevel=lv,
+            functional=FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE,
         )
     if verbose:
         LOGGER.info(f"{tree}: {len(complete)} complete run(s) in sublevels {', '.join(sublevels)}")

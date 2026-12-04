@@ -1,4 +1,10 @@
-"""Experimental data digitized from papers, one CSV per source (``experimental_data/<defect>/<Author>_<year>.csv``).
+"""Experimental data digitized from papers, kept outside the library in a folder of this layout:
+
+    experimental_data/
+        <defect>/                one folder per defect, named as in the packages (NV, DiV, V_Si, ...)
+            <Author>_<year>.csv  one CSV per source: its digitized series (layout below)
+
+``templates/experimental_data`` in the spinlabs repository is a filled-in example with placeholder values.
 
 The CSV layout is WebPlotDigitizer's export of several datasets from one figure, under an optional
 citation line:
@@ -28,6 +34,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+
+from spinlabs.utils import resolve_path
 
 # Scale factors to a base unit per dimension (K, s, Hz). Within a dimension a conversion rescales;
 # between time and rate it inverts (a T1 in ms is a 1/T1 in Hz), so data reported either way compare.
@@ -204,7 +212,7 @@ def relaxation_series(series: list[ExperimentalSeries], init_state: str = "ms_0"
     """The T1 / 1/T1 data of ``series``, plus T1 of ``init_state`` for every source that gives Omega and gamma.
 
     A source with only one of Omega and gamma contributes nothing from it. The relaxation data are
-    returned as measured; which state they start from is the source's (Jarmola et al.: m_s = 0).
+    returned as measured; which state they start from is the source's.
     """
     out = [s for s in series if s.kind == "relaxation"]
     by_source: dict[str, dict[str, ExperimentalSeries]] = {}
@@ -223,3 +231,21 @@ def load_experimental_data(folder: str | Path = "experimental_data") -> dict[str
     if not folder.is_dir():
         raise FileNotFoundError(f"no experimental data folder: {folder}")
     return {p.stem: read_experimental_csv(p) for p in sorted(folder.glob("*.csv"))}
+
+
+EXPERIMENT_DIRNAME = "experimental_data"
+
+
+def find_experiment_folder(defect: str, near: str | Path | None = None, root: str | Path | None = None) -> Path | None:
+    """``experimental_data/<defect>`` in the working directory or a parent of ``near`` (a package: the data tree
+    may live next to it). ``root``: an experimental-data folder chosen instead (holding one ``<defect>/`` folder
+    per defect); only that one is looked in. None when there is no such folder."""
+    if root is not None:
+        folder = resolve_path(root) / defect
+        return folder if folder.is_dir() else None
+    roots = [Path.cwd()] + (list(resolve_path(near).parents) if near is not None else [])
+    for base in roots:
+        folder = base / EXPERIMENT_DIRNAME / defect
+        if folder.is_dir():
+            return folder
+    return None

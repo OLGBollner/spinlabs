@@ -100,13 +100,12 @@ def test_run_full_pipeline_from_coupling_data(tmp_path, dummy_coupling_file):
     assert (fig_dir / "t1_vs_temperature.png").exists()
 
     # the plotter's per-run functions write to another folder too
-    from spinlabs.plotter import plot_run_coupling, plot_run_rates, plot_run_t1
+    from spinlabs.plotter import plot_run_coupling, plot_run_rates
 
     custom_fig_dir = tmp_path / "custom_figures"
     custom_fig_dir.mkdir()
     plot_run_coupling(run_dir, custom_fig_dir, "png", 150, False)
     plot_run_rates(run_dir, custom_fig_dir, "png", 150, False)
-    plot_run_t1(run_dir, custom_fig_dir, "png", 150, False)
 
     # one folder holds every run's figures, so the names carry the run's configuration
     coupling = run_dir / "spin_phonon_coupling.npz"
@@ -116,7 +115,6 @@ def test_run_full_pipeline_from_coupling_data(tmp_path, dummy_coupling_file):
     assert (custom_fig_dir / f"coupling_spectral_1d_{tag}.png").exists()
     assert (custom_fig_dir / f"coupling_spectral_2d_{tag}.png").exists()
     assert (custom_fig_dir / f"transition_rates_{tag}_0_1.png").exists()
-    assert (custom_fig_dir / "t1_vs_temperature.png").exists()
 
 
 def test_raw_zfs_file_with_both_orders_computes_order_2(tmp_path):

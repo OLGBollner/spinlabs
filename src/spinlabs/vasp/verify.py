@@ -22,6 +22,7 @@ from pathlib import Path
 from spinlabs.vasp.modes import mode_numbers, pair_numbers
 from spinlabs.vasp.slurm_logs import summarize, unfinished_reasons
 from spinlabs.vasp.occupations import describe_kpoints, kpoints_is_gamma_only, nbands_problems
+from spinlabs.vasp.settings import normalize_value, repeated_tags
 from spinlabs.vasp.trees import (
     SUBLEVELS_DIR, decont_ground_state, read_outcar_time, sbatch_time, script_ranks, step_sizes,
 )
@@ -44,11 +45,21 @@ def _tag_value(incar: str, tag: str) -> str | None:
     return m.group(1) if m else None
 
 
-def script_config(text: str) -> dict[str, str]:
+_ENV_DEFAULT = re.compile(r"\$\{(\w+):?-(.*)\}")  # ${VAR:-default}
+
+
+def _env_value(val: str, env: dict[str, str] | None) -> str | None:
+    """The value of a ``${VAR:-default}`` assignment that ``env`` overrides (set and non-empty), else None."""
+    m = _ENV_DEFAULT.fullmatch(val)
+    return env.get(m.group(1)) or None if (m and env) else None
+
+
+def script_config(text: str, env: dict[str, str] | None = None) -> dict[str, str]:
     """The script's VAR=value assignments, keys upper-cased (scripts may use binary=, BINARY=, ...).
 
-    A ``${VAR:-default}`` value gives its default, the value the job runs with; quotes and a
-    trailing comment are dropped. The first assignment of a name wins.
+    A ``${VAR:-default}`` value gives the value the job runs with: VAR from ``env`` (the environment
+    the script is submitted with) when set there, else the default; quotes and a trailing comment are
+    dropped. The first assignment of a name wins.
     """
     config: dict[str, str] = {}
     for line in text.splitlines():
@@ -58,9 +69,32 @@ def script_config(text: str) -> dict[str, str]:
         if not m:
             continue
         val = re.sub(r"\s+#.*$", "", m.group(2).strip())
-        default = re.fullmatch(r"\$\{\w+:?-(.*)\}", val)
-        config.setdefault(m.group(1).upper(), (default.group(1) if default else val).strip("'\""))
+        default = _ENV_DEFAULT.fullmatch(val)
+        value = _env_value(val, env) or (default.group(2) if default else val)
+        config.setdefault(m.group(1).upper(), value.strip("'\""))
     return config
+
+
+def tag_repeats(folder: Path) -> list[str]:
+    """Every tag set more than once in the INCARs the tree runs with (input/INCAR and, in a decontamination
+    tree, input/sublevels/<name>/INCAR): a WARNING when the values differ (only one of them takes effect, and
+    the checks here may read another), a NOTE when they agree (no OK then either, but no failing exit)."""
+    folder = Path(folder)
+    incars = [folder / "input" / "INCAR"]
+    if is_decont_tree(folder):
+        incars += sorted((folder / "input" / SUBLEVELS_DIR).glob("*/INCAR"))
+    problems: list[str] = []
+    for incar in incars:
+        if not incar.is_file():
+            continue
+        name = incar.relative_to(folder)
+        for tag, values in repeated_tags(_read(incar)).items():
+            where = ", ".join(f"line {line_no}: {value}" for value, line_no in values)
+            if len({normalize_value(value) for value, _ in values}) > 1:
+                problems.append(f"WARNING: {name}: {tag} is set {len(values)} times with different values ({where})")
+            else:
+                problems.append(f"NOTE: {name}: {tag} is set {len(values)} times, each to {values[0][0]} ({where})")
+    return problems
 
 
 def is_decont_tree(folder: Path) -> bool:
@@ -99,12 +133,14 @@ def _check_decont_incars(folder: Path) -> list[str]:
     return problems
 
 
-def verify_setup(folder: Path, script_name: str) -> list[str]:
-    """Verify the folder's INCAR and SLURM script.
+def verify_setup(folder: Path, script_name: str, env: dict[str, str] | None = None) -> list[str]:
+    """Verify the folder's INCAR and SLURM script. ``env``: the environment the script is submitted with
+    (a placeholder it overrides is filled).
 
     Returns a list of problem descriptions (empty when everything is
     consistent).  Path problems are FAILs; INCAR policy issues that only
-    risk slow or unusual runs are WARNINGs.
+    risk slow or unusual runs are WARNINGs; NOTEs (a tag repeated with the
+    same value) do not fail the check but are not "consistent" either.
     """
     problems: list[str] = []
     folder = folder.resolve()
@@ -118,10 +154,13 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
         for line_no, line in enumerate(text.splitlines(), 1):
             if SKIP_LINE.match(line):
                 continue
+            assign = re.match(r"^\s*\w+=(\S+)", line)
+            if assign and _env_value(assign.group(1).strip("'\""), env):
+                continue  # set by the environment it is submitted with
             for ph in PLACEHOLDER.findall(line):
                 problems.append(f"FAIL: {script_name}:{line_no} placeholder not filled: {ph}")
         # path existence for the referenced files
-        assigns = script_config(text)
+        assigns = script_config(text, env)
         # The structure scripts come from the code snapshot of SPINLABS_REPO; older
         # self-contained scripts name them directly (checked only when present).
         required = ("BINARY", "PHONON_PATH", "SPINLABS_REPO")
@@ -150,6 +189,7 @@ def verify_setup(folder: Path, script_name: str) -> list[str]:
             f"FAIL: KPOINTS is {describe_kpoints(ktext)}, not Gamma 1 1 1 -- the ZFS runs are far too slow "
             "or fail on a finer grid"
         )
+    problems.extend(tag_repeats(folder))
     if not incar.is_file():
         problems.append(f"FAIL: missing {incar}")
     elif is_decont_tree(folder):
@@ -335,7 +375,7 @@ def offer_rescale(folder: Path, script_name: str, ask=None) -> None:
     if is_decont_tree(folder):
         ground = decont_ground_state(folder)
         state = "not found" if ground is None else "done" if (ground / ".done").is_file() else "not done yet"
-        print(f"Ground state {ground or 'ZFS_full'}: {state}")
+        print(f"Ground state {ground or 'of the full decontamination'}: {state}")
     if progress.left == 0:
         print("All runs are done; nothing to update.")
         return
@@ -369,6 +409,33 @@ def offer_rescale(folder: Path, script_name: str, ask=None) -> None:
     print(f"Updated {script_name}: -t {time}, -a {array}")
 
 
+def submit_check(folder: Path, script_name: str, env: dict[str, str] | None = None, ask=None) -> int:
+    """The setup check before a tree's job is submitted (spinlabs.vasp.submit, on the login node): 0 lets it submit.
+
+    A FAIL stops it: each is printed as "unable to start simulations: <reason>". WARNINGs and NOTEs are
+    printed and need a yes (``ask``, default input; no stdin is a no). ``env``: the environment the
+    script is submitted with.
+    """
+    problems = verify_setup(Path(folder), script_name, env)
+    fails = [p for p in problems if p.startswith("FAIL")]
+    for p in fails:
+        print(f"unable to start simulations: {p.removeprefix('FAIL:').strip()}")
+    if fails:
+        return 1
+    if problems:
+        for p in problems:
+            print(p)
+        try:
+            answer = (ask or input)("Start the simulations anyway? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("unable to start simulations: the setup check found the problems above (not confirmed)")
+            return 1
+    print(f"setup check passed: {Path(folder) / script_name}")
+    return 0
+
+
 def main(folder: Path, argv: list[str] | None = None) -> int:
     """verify_perturbation_setup.py in a tree folder: check the setup, then the runs' progress.
 
@@ -393,3 +460,4 @@ def main(folder: Path, argv: list[str] | None = None) -> int:
         print("OK: setup looks consistent -- ready for sbatch")
     offer_rescale(folder, script)
     return 1 if any(p.startswith("FAIL") for p in problems) else 0
+

@@ -1,7 +1,9 @@
 """HSE06 ZFS runs: the INCAR tags that turn a PBE ZFS run into a hybrid-functional one.
 
 ``spinlabs init zfs --hse`` writes them into the ground-state ZFS INCAR (before NBANDS is fitted to the job,
-since NCORE = 1 sets the band groups), and every perturbation tree built from that folder copies them. The
+since NCORE = 1 sets the band groups) of the HSE06 folder ZFS_<label>_HSE (spinlabs.methods: ZFS_AO_HSE,
+ZFS_UO_HSE, ZFS_FD_HSE), beside the PBE one. ``spinlabs init pert --hse`` and ``init convergence --hse`` build
+the HSE06 trees from it (bases AO_HSE, UO_HSE, FD_HSE; convergence_test_<label>_HSE), copying the tags. The
 runs go the same way as PBE ones (from the ground state's CHGCAR, Gamma point, e.g. vasp_gam); the trees of
 an HSE INCAR keep each finished run's WAVECAR (KEEP_WAVECAR=1 in their job scripts).
 """

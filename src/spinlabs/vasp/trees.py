@@ -23,7 +23,7 @@ from spinlabs.symmetry import (
 
 from spinlabs.logging_utils import get_logger, section
 from spinlabs.utils import resolve_path
-from spinlabs.methods import METHODS, basis_dir, convergence_dir, defect_folder_of, ground_state_dir
+from spinlabs.methods import METHODS, basis_dir, convergence_dir, defect_folder_of, ground_state_dir, is_hse_folder
 
 LOGGER = get_logger(__name__)
 
@@ -242,10 +242,12 @@ def decont_sublevel_incar(incar: str, level) -> str:
 
 
 def decont_ground_state(tree: Path) -> Path | None:
-    """The ground state ZFS_full of the defect a tree belongs to: next to the ground-state folders
-    (ZFS_AO, ZFS_UO, or their legacy names) of the first parent that has them."""
+    """The full-decont ground state of the defect a tree belongs to: ZFS_full, or ZFS_FD_HSE for an HSE06
+    tree (FD_HSE, convergence_test_FD_HSE), in the first parent that has the ground-state folders."""
     defect = defect_folder_of(tree)
-    return defect / DECONT_GROUND_STATE if defect is not None else None
+    if defect is None:
+        return None
+    return ground_state_dir(defect, "full_decont", hse=is_hse_folder(Path(tree).name))
 
 
 def guarded_incar(incar: str, where: Path) -> str:
@@ -423,17 +425,26 @@ def resolve_sym_phonon(out: Path, phonon: Path, align: bool = True) -> Path:
     package`` pairs each dataset with the full spectrum of the file its job script names). A
     structure that cannot be aligned (no C3v, or a set off +-1) falls back to the classified-only
     phonon_data_sym<n>.npz. An existing file of that name is reused.
+
+    A ``phonon`` that is already symmetry-reduced (spinlabs symmetrize, or an earlier call) is used as it is:
+    no classification, symmetrization or alignment, nothing written. It must have its full spectrum next
+    to it (full_spectrum_of), which ``spinlabs package`` pairs the data with; ValueError otherwise.
     """
     data = out / "data"
     spectrum = parse_phonon_data(phonon)
     reduced = reduced_spectrum_reason(spectrum)
     if reduced is not None:
-        # Filtering and aligning a reduced spectrum find no partners: it would pass through as its own
-        # "full" spectrum (phonon_data[_aligned].npz) and its unaligned E modes be tagged aligned.
-        raise ValueError(
-            f"{phonon} is a symmetry-reduced phonon spectrum ({reduced}); pass the full spectrum "
-            "(the phonon code's, e.g. phonons.yaml or phonon_data.npz with every mode)"
-        )
+        # Already reduced: symmetrizing and aligning it again would find no partners (and tag its E modes
+        # aligned), so it is used as it is, once the full spectrum the analysis pairs it with is found.
+        try:
+            full = full_spectrum_of(phonon)
+        except ValueError as error:
+            raise ValueError(
+                f"{phonon} is a symmetry-reduced phonon spectrum ({reduced}) without its full spectrum: {error}. "
+                "Pass the full spectrum, or the reduced file next to it as spinlabs symmetrize writes them"
+            ) from error
+        LOGGER.info(f"symmetry-reduced phonon data used as it is: {phonon} ({reduced}; full spectrum {full.name})")
+        return phonon
     classify_and_pair(spectrum)
     symmetrized = symmetrize_degenerate_groups(spectrum)
     symmetrized.aligned = False  # classified only, unless aligned below
@@ -672,6 +683,8 @@ def build_perturbation_tree(
     force: bool = False,
     central: bool = False,
     decont: bool = False,
+    methods: list[str] | None = None,
+    hse: bool = False,
 ) -> list[str]:
     """Build ready-to-go perturbed ZFS run folders under a defect directory.
 
@@ -688,6 +701,8 @@ def build_perturbation_tree(
     tree: the analysis takes central differences from them (``spinlabs package --central``).
     With `decont` the trees (and convergence folder) run the full spin decontamination instead,
     one basis ``full_decont`` from ZFS_AO (see prepare_basis).
+    ``methods`` (AO, UO) builds only those bases. With ``hse`` the HSE06 trees: from the HSE ground states
+    (zfs_sources) into the bases AO_HSE, UO_HSE or FD_HSE, and convergence_test_<label>_HSE.
     Returns the list of failure messages (empty on success).
     """
     if not pert:
@@ -700,8 +715,8 @@ def build_perturbation_tree(
         jobs = [(order, p) for order in ("first_order", "second_order") for p in pert]
     failures: list[str] = []
     defect = out.name
-    sources = zfs_sources(out, decont=decont)
-    if decont:
+    sources = zfs_sources(out, decont=decont, methods=methods, hse=hse)
+    if decont and not hse:  # the HSE06 full-decont ground state ZFS_FD_HSE is the source itself
         failures.extend(build_decont_ground_state(out, vasp_binary=vasp_binary, max_hours=max_hours, force=force))
 
     phonon = resolve_sym_phonon(out, phonon)
@@ -710,7 +725,7 @@ def build_perturbation_tree(
     LOGGER.info(f"phonon data: {phonon}")
     for order, p in jobs:
         for basis, src in sources.items():
-            dst = basis_dir(out / order / f"pert_{p}", basis)  # an existing legacy-named tree is kept
+            dst = basis_dir(out / order / f"pert_{p}", basis, hse=hse)  # an existing legacy-named tree is kept
             if not _make_room(dst, force):
                 continue
             script_name = FIRST_ORDER_SCRIPT if order == "first_order" else SECOND_ORDER_SCRIPT
@@ -747,26 +762,37 @@ def build_perturbation_tree(
                 force=force,
                 decont=decont,
                 ground_state=False,  # built above
+                methods=methods,
+                hse=hse,
             )
         )
     return failures
 
 
-def zfs_sources(out: Path, decont: bool = False, methods: list[str] | None = None) -> dict[str, Path]:
+def zfs_sources(out: Path, decont: bool = False, methods: list[str] | None = None, hse: bool = False) -> dict[str, Path]:
     """method -> the defect's ground-state ZFS folder its trees take their input from: AO -> ZFS_AO and
     UO -> ZFS_UO (or their legacy names ZFS_hyp, ZFS_occup); with ``decont`` only full_decont -> ZFS_AO.
     ``methods`` (AO, UO) limits the first to those. Each must hold the VASP input.
+
+    With ``hse`` the HSE06 ground states instead (spinlabs init zfs --hse): AO -> ZFS_AO_HSE, UO -> ZFS_UO_HSE,
+    and full_decont -> ZFS_FD_HSE itself (its SCF INCAR); each INCAR must be a hybrid one (LHFCALC).
     """
     sources: dict[str, Path] = {}
-    wanted = {DECONT_BASIS: "AO"} if decont else {m: m for m in (methods or TREE_METHODS)}
+    if decont:
+        wanted = {DECONT_BASIS: DECONT_BASIS if hse else "AO"}
+    else:
+        wanted = {m: m for m in (methods or TREE_METHODS)}
     for basis, source in wanted.items():
-        src = ground_state_dir(out, source)
+        src = ground_state_dir(out, source, hse=hse)
         if not src.is_dir():
-            needed = " and ".join(METHODS[m].ground_state for m in set(wanted.values()))
-            raise FileNotFoundError(f"missing {src} -- {needed} must exist before creating perturbation folders")
+            needed = " and ".join(ground_state_dir(out, m, hse=hse).name for m in sorted(set(wanted.values())))
+            hint = " (spinlabs init zfs --hse)" if hse else ""
+            raise FileNotFoundError(f"missing {src} -- {needed} must exist before creating perturbation folders{hint}")
         for name in REQUIRED_FILES:
             if not (src / name).is_file():
                 raise FileNotFoundError(f"missing {name} in {src}")
+        if hse and not is_hse((src / "INCAR").read_text()):
+            raise ValueError(f"{src}/INCAR is not an HSE06 INCAR (no LHFCALC = .TRUE.)")
         sources[basis] = src
     return sources
 
@@ -783,9 +809,11 @@ def _make_room(dst: Path, force: bool) -> bool:
     return True
 
 
-def defect_trees(out: Path) -> list[Path]:
-    """A defect's perturbation tree folders (first_order/pert_*/<basis>, then second_order)."""
-    return sorted(out.glob("first_order/pert_*/*")) + sorted(out.glob("second_order/pert_*/*"))
+def defect_trees(out: Path, hse: bool | None = None) -> list[Path]:
+    """A defect's perturbation tree folders (first_order/pert_*/<basis>, then second_order); with ``hse`` only
+    the HSE06 (<label>_HSE) or only the PBE ones."""
+    trees = sorted(out.glob("first_order/pert_*/*")) + sorted(out.glob("second_order/pert_*/*"))
+    return trees if hse is None else [t for t in trees if is_hse_folder(t.name) == hse]
 
 
 def defect_steps(out: Path) -> list[float]:
@@ -814,9 +842,10 @@ def defect_displacement(out: Path) -> str | None:
     return found.pop()
 
 
-def defect_vasp_binary(out: Path) -> Path | None:
-    """The VASP binary a defect's existing trees' job scripts name, if any."""
-    for tree in defect_trees(out):
+def defect_vasp_binary(out: Path, hse: bool = False) -> Path | None:
+    """The VASP binary a defect's existing trees of the same functional (``hse``: the HSE06 ones, which need a
+    Gamma-only build) name in their job scripts, if any."""
+    for tree in defect_trees(out, hse=hse):
         for script in sorted(tree.glob("run_*.sh")):
             match = re.search(r"^\s*binary\s*=\s*(\S+)", script.read_text(errors="replace"), re.M)
             value = re.sub(r"^\$\{BINARY:-(.*)\}$", r"\1", match.group(1).strip("'\"")) if match else ""
@@ -855,6 +884,7 @@ def build_convergence_tree(
     decont: bool = False,
     ground_state: bool = True,
     methods: list[str] | None = None,
+    hse: bool = False,
 ) -> list[str]:
     """Step-size convergence folders of a defect: <out>/convergence_test_<AO|UO>/ (or the legacy test_all/occup).
 
@@ -865,8 +895,9 @@ def build_convergence_tree(
     defect folder and on one that already has its perturbation trees; existing convergence
     folders are kept unless `force`. With `decont`, one folder convergence_test_decont/ that runs
     the full spin decontamination (see prepare_basis), plus the defect's ground state ZFS_full
-    unless ``ground_state`` is False. ``methods`` (AO, UO) builds only those folders. Returns the list of
-    failure messages.
+    unless ``ground_state`` is False. ``methods`` (AO, UO) builds only those folders. With ``hse`` the HSE06
+    folders convergence_test_<label>_HSE from the HSE ground states (zfs_sources; ZFS_FD_HSE is not built here,
+    it comes from spinlabs init zfs --method decont --hse). Returns the list of failure messages.
     """
     steps = step_sizes(steps)
     if not modes or not steps:
@@ -878,10 +909,10 @@ def build_convergence_tree(
     failures: list[str] = []
     n_modes = n_modes_from_phonon(phonon)
     section(LOGGER, f"Convergence folders {out.name}: modes {modes}, steps {steps}, {displacement} displacements")
-    if decont and ground_state:
+    if decont and ground_state and not hse:
         failures.extend(build_decont_ground_state(out, vasp_binary=vasp_binary, max_hours=max_hours, force=force))
-    for basis, src in zfs_sources(out, decont=decont, methods=methods).items():
-        dst = convergence_dir(out, basis)  # an existing legacy-named folder is kept
+    for basis, src in zfs_sources(out, decont=decont, methods=methods, hse=hse).items():
+        dst = convergence_dir(out, basis, hse=hse)  # an existing legacy-named folder is kept
         if not _make_room(dst, force):
             continue
         failures.extend(
