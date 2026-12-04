@@ -44,7 +44,26 @@ from spinlabs.gui.widgets import FigureHost, ReportData, ScrollableFrame, _fmt, 
 VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1")
 _POLL_MS = 400
 _SCHEME_GROUP = "scheme:"  # iid prefix of the entry list's scheme groups (AO, UO, FD)
-_SCHEME_ORDER = ("AO", "UO", "FD")
+_SCHEME_ORDER = ("AO", "UO", "FD")  # the order packages added together are put in
+
+
+def schemes_together(entries: list, scheme) -> list:
+    """``entries`` with each scheme's entries next to each other, the schemes in the order of their first
+    entry and the entries of one scheme in their order (stable). ``scheme`` gives an entry's scheme."""
+    order = list(dict.fromkeys(scheme(e) for e in entries))
+    return sorted(entries, key=lambda e: order.index(scheme(e)))
+
+
+def move_scheme(entries: list, scheme, name: str, target: str) -> list:
+    """``entries`` (schemes together) with the block of scheme ``name`` moved to where the block of
+    ``target`` is: before it when moving up, after it when moving down, as a dragged row lands."""
+    order = list(dict.fromkeys(scheme(e) for e in entries))
+    if name == target or name not in order or target not in order:
+        return entries
+    index = order.index(target)
+    order.remove(name)
+    order.insert(index, name)
+    return sorted(entries, key=lambda e: order.index(scheme(e)))
 
 
 def entry_scheme(package: ProductionPackage) -> str:
@@ -133,8 +152,9 @@ class ComparisonTab(ttk.Frame):
         tip(self.entry_tree, "The packages compared in this tab, one colour each. Add them from the Data tab (Production); "
                              "grouped by scheme (AO, UO, FD). Click Show to hide an entry from the views and the "
                              "report (it keeps its colour and place), a scheme's checkbox for all of its entries, its "
-                             "name to open or close it; drag an entry onto another to reorder (legends follow the order; the first shown entry is "
-                             "the T1 ratio reference).")
+                             "name to open or close it. Drag a scheme's row onto another scheme to move all of its "
+                             "entries, an entry onto another of its scheme to reorder them. The list's order is the "
+                             "legends' order, and its top shown entry is the T1 ratio reference.")
         self._drag: str | None = None
         self._dragged = False
         self.entry_tree.bind("<ButtonPress-1>", self._drag_start, add="+")
@@ -212,7 +232,7 @@ class ComparisonTab(ttk.Frame):
                    "m_s = -S: m_s = -1 (S = 1; differs from +1 only in a magnetic field); for S = 3/2 the "
                    "±3/2 doublet, as highest |m_s|")
         self.ratio_var = tk.BooleanVar(value=self.ratio)
-        ratio = ttk.Checkbutton(box, text="T1 relative to the first entry", variable=self.ratio_var,
+        ratio = ttk.Checkbutton(box, text="T1 relative to the top shown entry", variable=self.ratio_var,
                                 command=self._on_option)
         ratio.pack(anchor=tk.W, padx=6, pady=1)
         ttk.Label(box, text="B (mT, axial)", style="Card.TLabel").pack(anchor=tk.W, padx=6, pady=(4, 0))
@@ -298,12 +318,17 @@ class ComparisonTab(ttk.Frame):
 
     def add_packages(self, packages: list[ProductionPackage]) -> None:
         known = {e.package.key for e in self.entries}
-        for package in packages:
+        def scheme_rank(package: ProductionPackage) -> int:  # packages added together: AO, UO, FD, others
+            name = entry_scheme(package)
+            return _SCHEME_ORDER.index(name) if name in _SCHEME_ORDER else len(_SCHEME_ORDER)
+
+        for package in sorted(packages, key=scheme_rank):
             if package.key in known:
                 continue
             session = self.app.production_session(package)
             self.entries.append(Entry(package, session, self._free_color()))
             known.add(package.key)
+        self.entries = schemes_together(self.entries, lambda e: entry_scheme(e.package))
         self.sync_controls()
         self.invalidate()
         self.render_current()
@@ -423,9 +448,8 @@ class ComparisonTab(ttk.Frame):
             if tree.identify_column(event.x) == "#0" and "image" in element:  # Show for the whole scheme
                 members = [e for e in self.entries if entry_scheme(e.package) == row[len(_SCHEME_GROUP):]]
                 self.set_hidden([e.package.key for e in members], not any(e.hidden for e in members))
-            else:
-                tree.item(row, open=not tree.item(row, "open"))
-                self._entry_groups_changed()
+            else:  # its name: a drag moves the scheme, a click opens or closes it (_drag_end)
+                self._drag = row
             return "break"
         if row and tree.identify_column(event.x) == "#0":  # the Show checkbox: toggle, no drag
             entry = next((e for e in self.entries if e.package.key == row), None)
@@ -440,16 +464,29 @@ class ComparisonTab(ttk.Frame):
     def _drag_motion(self, event) -> None:
         if self._drag is None:
             return
-        target = self.entry_tree.identify_row(event.y)
-        if not target or target == self._drag or target.startswith(_SCHEME_GROUP):
+        tree = self.entry_tree
+        target = tree.identify_row(event.y)
+        if not target or target == self._drag:
             return
+        target_group = target if target.startswith(_SCHEME_GROUP) else tree.parent(target)
+        if self._drag.startswith(_SCHEME_GROUP):  # a whole scheme, onto another scheme's row or entries
+            if target_group and target_group != self._drag:
+                self.move_scheme(self._drag[len(_SCHEME_GROUP):], target_group[len(_SCHEME_GROUP):], redraw=False)
+                self._dragged = True
+            return
+        if target.startswith(_SCHEME_GROUP) or target_group != tree.parent(self._drag):
+            return  # an entry stays in its scheme
         index = next((i for i, e in enumerate(self.entries) if e.package.key == target), None)
         if index is not None:  # to the target's place in the entry order (legends follow it)
             self.move_entry(self._drag, index, redraw=False)
             self._dragged = True
 
     def _drag_end(self, _event) -> None:
-        dragged, self._drag, self._dragged = self._dragged, None, False
+        row, dragged, self._drag, self._dragged = self._drag, self._dragged, None, False
+        if row and row.startswith(_SCHEME_GROUP) and not dragged:  # a click on a scheme's name
+            self.entry_tree.item(row, open=not self.entry_tree.item(row, "open"))
+            self._entry_groups_changed()
+            return
         if dragged:
             self.invalidate()
             self.render_current()
@@ -461,6 +498,11 @@ class ComparisonTab(ttk.Frame):
         keys = [e.package.key for e in self.entries]
         return keys.index(self.map_key) if self.map_key in keys else 0
 
+    def move_scheme(self, name: str, target: str, *, redraw: bool = True) -> None:
+        """Move every entry of scheme ``name`` to the place of scheme ``target``'s entries."""
+        self.entries = move_scheme(self.entries, lambda e: entry_scheme(e.package), name, target)
+        self._entries_moved(redraw)
+
     def move_entry(self, key: str, index: int, *, redraw: bool = True) -> None:
         """Move an entry to ``index`` (its colour stays; the 2D-map choice follows its entry)."""
         position = next((i for i, e in enumerate(self.entries) if e.package.key == key), None)
@@ -469,6 +511,9 @@ class ComparisonTab(ttk.Frame):
         index = max(0, min(index, len(self.entries) - 1))
         entry = self.entries.pop(position)
         self.entries.insert(index, entry)
+        self._entries_moved(redraw)
+
+    def _entries_moved(self, redraw: bool) -> None:
         self.update_entry_tree()
         labels = [e.package.long_label for e in self.entries]
         self.map_combo["values"] = labels
@@ -695,8 +740,7 @@ class ComparisonTab(ttk.Frame):
         members: dict[str, list[Entry]] = {}
         for entry in self.entries:
             members.setdefault(entry_scheme(entry.package), []).append(entry)
-        order = sorted(members, key=lambda name: (_SCHEME_ORDER.index(name) if name in _SCHEME_ORDER
-                                                  else len(_SCHEME_ORDER), name))
+        order = list(members)  # in entry order: the list shows the order the legends and the T1 ratio use
         for group in tree.get_children():
             for iid in tree.get_children(group):
                 if iid not in keys:
@@ -1013,6 +1057,7 @@ class ComparisonTab(ttk.Frame):
                 color = color if isinstance(color, str) and color not in used else self._free_color()
                 self.entries.append(Entry(package, self.app.production_session(package), color))
                 known.add(package.key)
+        self.entries = schemes_together(self.entries, lambda e: entry_scheme(e.package))
         hidden = {str(p) for p in state.get("hidden") or []}
         for entry in self.entries:
             entry.hidden = str(entry.package.path) in hidden

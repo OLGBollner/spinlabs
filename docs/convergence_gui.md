@@ -202,9 +202,11 @@ sizes and methods in one graph, one colour per entry.
   earlier one, newest first, as the convergence date dropdowns do. Inside a
   comparison the *Date* dropdown under the entries switches the selected entry
   to another version of its setup in place (same colour and position).
-  Entries can be dragged to reorder them: legends follow the order and the
-  first entry is the T1-ratio reference; each entry keeps its colour (saved
-  with the session).
+  The entries are grouped by scheme (AO, UO, FD). Drag a scheme's row onto
+  another scheme to move all of its entries, or an entry onto another of its
+  scheme to reorder them. The list's order is the legends' order, and its top
+  shown entry is the reference of *T1 relative to the top shown entry*
+  (T1 / T1(reference)); each entry keeps its colour (saved with the session).
   *New comparison* opens a tab with the selected packages;
   *Add to comparison* adds them to the open comparison (a new one if none is
   open). An unregistered package can be added with *Add file…* in the tab.

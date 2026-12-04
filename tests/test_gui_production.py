@@ -460,3 +460,17 @@ def test_a_decont_set_with_a_first_order_only_file_is_incomplete(tmp_path, monke
     assert [(p.path, p.sublevel) for p in production_packages(conn)] == [(folder / "ms_1.npz", "ms_1")]
     every = {p.path: p for p in production_packages(conn, complete_only=False)}
     assert set(every) == {folder, folder / "ms_1.npz"} and not every[folder].complete
+
+
+def test_schemes_stay_together_and_move_as_blocks():
+    from spinlabs.gui.comparison import move_scheme, schemes_together
+
+    scheme = lambda e: e[0]  # noqa: E731 -- entries named <scheme><n>
+    entries = ["AO1", "FD1", "AO2", "UO1", "FD2"]
+    assert schemes_together(entries, scheme) == ["AO1", "AO2", "FD1", "FD2", "UO1"]  # order of first entry
+    together = schemes_together(entries, scheme)
+    # FD dragged up onto AO: FD's entries come first, so the T1 ratio refers to FD1
+    assert move_scheme(together, scheme, "F", "A") == ["FD1", "FD2", "AO1", "AO2", "UO1"]
+    # AO dragged down onto UO lands after it, as a dragged row does
+    assert move_scheme(together, scheme, "A", "U") == ["FD1", "FD2", "UO1", "AO1", "AO2"]
+    assert move_scheme(together, scheme, "A", "A") == together and move_scheme(together, scheme, "X", "A") == together

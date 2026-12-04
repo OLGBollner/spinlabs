@@ -216,7 +216,7 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
 
 
 def build_t1_figure(entries, *, ratio: bool = False, experiment=None, figsize=None, dpi: int = 100) -> Figure:
-    """T1 against temperature, one line per entry; with ``ratio`` a second panel of T1 / T1(first entry).
+    """T1 against temperature, one line per entry; with ``ratio`` a second panel of T1 / T1(first entry: the reference, the comparison list's top shown entry).
     ``entries``: (label, colour, (temperatures, T1, initial state)); ``experiment``: [(legend, marker,
     colour, temperatures, T1)] drawn as points in the T1 panel."""
     if not entries:
