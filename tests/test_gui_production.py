@@ -305,6 +305,55 @@ def test_figure_builders_draw_every_entry(session):
     assert np.allclose(fig.axes[1].lines[0].get_ydata(), 1.0)  # B / A of the same data
 
 
+def test_several_pair_treatments_share_the_entry_colour_and_differ_in_style(session):
+    from dataclasses import replace
+
+    sqrt, computed = SETTINGS, replace(SETTINGS, pairs="computed")
+    spectra = [("A", "#1f77b4", session.get("spectral", s), s.pairs) for s in (sqrt, computed)]
+    fig = pplots.build_spectral_figure(spectra, ["d1"], SETTINGS.sigma)
+    lines = fig.axes[0].lines
+    assert [line.get_color() for line in lines] == ["#1f77b4"] * 2
+    assert [line.get_linestyle() for line in lines] == ["-", "--"]
+    assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()] == ["A, sqrt", "A, computed"]
+    # one treatment (None): drawn as before, solid and unnamed
+    fig = pplots.build_spectral_figure([("A", "#1f77b4", spectra[0][2], None)], ["d1"], SETTINGS.sigma)
+    assert fig.axes[0].lines[0].get_linestyle() == "-" and fig.axes[0].get_legend().get_texts()[0].get_text() == "A"
+
+    # rates: line style stays the process, the treatment is a marker
+    rates = [("A", "#1f77b4", session.get("rates", s), s.pairs) for s in (sqrt, computed)]
+    fig = pplots.build_rates_figure(rates, ["d1"], {"total": PROCESSES["total"], "direct": PROCESSES["direct"]})
+    lines = fig.axes[0].lines
+    assert [(line.get_linestyle(), line.get_marker()) for line in lines] == [
+        ("-", "o"), ("--", "o"), ("-", "s"), ("--", "s")]
+    fig = pplots.build_rates_figure([rates[0][:3]], ["d1"], {"total": PROCESSES["total"]})
+    assert fig.axes[0].lines[0].get_marker() in (None, "None", "")
+
+    # couplings take one treatment: what they draw is the same under every one
+    a, b = (session.get("couplings", s) for s in (sqrt, computed))
+    assert all(np.allclose(np.diag(a.second[ch]), np.diag(b.second[ch])) and np.allclose(a.first[ch], b.first[ch])
+               for ch in a.first)
+
+    # T1: the ratio's reference is the first series, the others keep their treatment's style
+    t1 = [("A", "#1f77b4", session.get("t1", s, T1_STATES[0]), s.pairs) for s in (sqrt, computed)]
+    fig = pplots.build_t1_figure(t1, ratio=True)
+    assert [line.get_linestyle() for line in fig.axes[0].lines] == ["-", "--"]
+    assert fig.axes[1].lines[0].get_linestyle() == "--" and "A, sqrt" in fig.axes[1].get_ylabel()
+
+
+def test_every_pair_treatment_has_its_own_style_and_marker():
+    treatments = list(pipeline.PAIR_MODES)
+    assert set(pplots.PAIR_STYLES) == set(pplots.PAIR_MARKERS) == set(treatments)
+    assert len({str(pplots.PAIR_STYLES[t]) for t in treatments}) == len(treatments)
+    assert len({pplots.PAIR_MARKERS[t] for t in treatments}) == len(treatments)
+
+
+def test_ticked_pair_treatments_keep_their_order_and_never_run_out():
+    from spinlabs.gui.comparison import pair_modes_ticked
+
+    assert pair_modes_ticked(["no_axe", "sqrt", "computed"]) == ["sqrt", "computed", "no_axe"]
+    assert pair_modes_ticked(["bogus"]) == pair_modes_ticked([]) == pair_modes_ticked(None) == [Settings().pairs]
+
+
 def test_garbage_is_collected_on_the_tk_thread_only():
     import gc
 

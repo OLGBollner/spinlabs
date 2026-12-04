@@ -1,7 +1,12 @@
 """Figure builders of the comparison views: couplings, spectral functions, 2D maps, rates and T1.
 
 Every builder takes the entries to draw as ``(label, colour, data)`` and returns a Matplotlib Figure; one
-colour per entry, so several defects, cells or methods compare in one graph. No Tk here (headless tests).
+colour per entry, so several defects, cells or methods compare in one graph. An entry may carry a fourth
+item, the second-order pair treatment its data was computed with (pipeline.PAIR_MODES): then it is drawn in
+the treatment's line style (PAIR_STYLES; in the rates, whose line style is the process, with the treatment's
+marker, PAIR_MARKERS) and its label names the treatment, so several treatments of one entry share its colour
+(the couplings view takes no treatment: the first order and the diagonal second order it draws are the same
+under every one). No Tk here (headless tests).
 """
 
 from __future__ import annotations
@@ -33,11 +38,35 @@ def _draw_experiment(ax, points) -> None:
 
 
 PROCESS_STYLES = {"total": "-", "direct": "--", "two-phonon": ":", "Raman (1st order)": "-."}
+# One per second-order pair treatment (pipeline.PAIR_MODES), used when several treatments are drawn together
+PAIR_STYLES = {"sqrt": "-", "computed": "--", "diagonal": ":", "diagonal-sqrt": "-.", "no_axe": (0, (7, 2))}
+PAIR_MARKERS = {"sqrt": "o", "computed": "s", "diagonal": "^", "diagonal-sqrt": "D", "no_axe": "v"}
+RATE_MARKERS_PER_LINE = 12  # about this many treatment markers along a rate line
 MAP_DYNAMIC_RANGE = 1e-6
 
 
 def entry_color(index: int) -> str:
     return ENTRY_COLORS[index % len(ENTRY_COLORS)]
+
+
+def pair_style(treatment: str | None):
+    """The line style of a pair treatment's series: solid without one (a single treatment shown)."""
+    return PAIR_STYLES.get(treatment, "-") if treatment else "-"
+
+
+def pair_marker(treatment: str | None) -> str | None:
+    """The rate lines' marker of a pair treatment: none without one (a single treatment shown)."""
+    return PAIR_MARKERS.get(treatment, "x") if treatment else None
+
+
+def _series(entries):
+    """``entries`` as (label, colour, data, treatment): the label names the treatment when there is one."""
+    out = []
+    for item in entries:
+        label, color, data, *rest = item
+        treatment = rest[0] if rest else None
+        out.append((f"{label}, {treatment}" if treatment else label, color, data, treatment))
+    return out
 
 
 def _layout(n: int, figsize, *, rows: int = 1, dpi: int = 100):
@@ -109,7 +138,7 @@ def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, 
 
 def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, figsize=None, dpi: int = 100) -> Figure:
     """One-phonon J1(w) (top) and two-phonon J2(w, w) (bottom), one column per channel.
-    ``entries``: (label, colour, compute_spectral result)."""
+    ``entries``: (label, colour, compute_spectral result[, treatment])."""
     channels = [c for c in channels if c in CHANNEL_LABELS]
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
@@ -119,9 +148,9 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
                                               ("two", r"$J^{(2)}(\omega,\omega)$ (MHz$^2$/meV$^2$)"))):
             ax = axes[row, col]
             top = 0.0
-            for label, color, spec in entries:
+            for label, color, spec, treatment in _series(entries):
                 omega, density = spec[kind][channel]
-                ax.plot(omega, density, color=color, lw=1.1, label=label)
+                ax.plot(omega, density, color=color, ls=pair_style(treatment), lw=1.1, label=label)
                 top = max(top, float(np.max(density)) if len(density) else 0.0)
             if log and top > 0:
                 ax.set_yscale("log")
@@ -173,7 +202,8 @@ def _direction_text(key: str) -> str:
 def build_rates_figure(entries, channels, processes, *, mirror: bool = False, experiment=None, figsize=None,
                        dpi: int = 100) -> Figure:
     """Rates against temperature, one panel per spin-flip channel (the transition of rate_direction), line style
-    per process. ``entries``: (label, colour, Rates); ``processes``: {name: tuple of rate processes}. With
+    per process and (several pair treatments) a marker per treatment. ``entries``: (label, colour, Rates[,
+    treatment]); ``processes``: {name: tuple of rate processes}. With
     ``mirror`` (a magnetic field: +m and -m differ) a second row shows the transitions from m = -S.
     ``experiment``: {channel: [(legend, marker, colour, temperatures, rate)]}, measured points drawn in the +S row (the
     measurements are at zero or small field)."""
@@ -185,7 +215,7 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
     for row, sign in enumerate(signs):
         for ax, channel in zip(axes[row], channels):
             directions = set()
-            for label, color, r in entries:
+            for label, color, r, treatment in _series(entries):
                 key = rate_direction(r.spin, channel, sign)
                 total_by_direction = {name: r.total(members) for name, members in processes.items()}
                 if any(key not in by_direction for by_direction in total_by_direction.values()):
@@ -195,12 +225,14 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
                     y = by_direction[key]
                     ok = np.isfinite(y) & (y > 0)
                     ax.plot(r.temperatures[ok], y[ok], color=color, ls=PROCESS_STYLES.get(name, "-"), lw=1.2,
+                            marker=pair_marker(treatment), ms=3.5,
+                            markevery=max(1, int(ok.sum()) // RATE_MARKERS_PER_LINE),
                             label=f"{label}, {name}" if len(processes) > 1 else label)
             ax.set_yscale("log")
             ax.set_xlabel("Temperature (K)")
             field = ""
             if mirror:
-                fields = sorted({r.b_field_mt for _l, _c, r in entries})
+                fields = sorted({item[2].b_field_mt for item in entries})
                 field = f", B = {', '.join(f'{b:g}' for b in fields)} mT"
             if row == 0 and experiment:
                 _draw_experiment(ax, experiment.get(channel, []))
@@ -217,7 +249,7 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
 
 def build_t1_figure(entries, *, ratio: bool = False, experiment=None, figsize=None, dpi: int = 100) -> Figure:
     """T1 against temperature, one line per entry; with ``ratio`` a second panel of T1 / T1(first entry: the reference, the comparison list's top shown entry).
-    ``entries``: (label, colour, (temperatures, T1, initial state)); ``experiment``: [(legend, marker,
+    ``entries``: (label, colour, (temperatures, T1, initial state)[, treatment]); ``experiment``: [(legend, marker,
     colour, temperatures, T1)] drawn as points in the T1 panel."""
     if not entries:
         return message_figure("Add entries", dpi=dpi)
@@ -225,9 +257,10 @@ def build_t1_figure(entries, *, ratio: bool = False, experiment=None, figsize=No
     fig, axes = plt.subplots(rows, 1, figsize=figsize or (6.4, 3.4 * rows), dpi=dpi, squeeze=False,
                              sharex=True, layout="constrained", height_ratios=[2.2, 1][:rows])
     ax = axes[0, 0]
-    for label, color, (temps, t1, state) in entries:
+    entries = _series(entries)
+    for label, color, (temps, t1, state), treatment in entries:
         ok = np.isfinite(t1) & (t1 > 0)
-        ax.plot(temps[ok], t1[ok], color=color, lw=1.4, label=f"{label} ({state})")
+        ax.plot(temps[ok], t1[ok], color=color, ls=pair_style(treatment), lw=1.4, label=f"{label} ({state})")
     if experiment:
         _draw_experiment(ax, experiment)
     ax.set_yscale("log")
@@ -236,13 +269,13 @@ def build_t1_figure(entries, *, ratio: bool = False, experiment=None, figsize=No
     ax.legend(fontsize=7, frameon=False)
     if rows == 2:
         bx = axes[1, 0]
-        ref_label, _c, (ref_t, ref_t1, _s) = entries[0]
-        for label, color, (temps, t1, _state) in entries[1:]:
+        ref_label, _c, (ref_t, ref_t1, _s), _treatment = entries[0]
+        for label, color, (temps, t1, _state), treatment in entries[1:]:
             common, i, j = np.intersect1d(temps, ref_t, return_indices=True)
             with np.errstate(divide="ignore", invalid="ignore"):
                 ratio_values = t1[i] / ref_t1[j]
             ok = np.isfinite(ratio_values) & (ratio_values > 0)
-            bx.plot(common[ok], ratio_values[ok], color=color, lw=1.2)
+            bx.plot(common[ok], ratio_values[ok], color=color, ls=pair_style(treatment), lw=1.2)
         bx.axhline(1.0, color="0.4", lw=0.6, ls=":")
         bx.set_ylabel(f"T$_1$ / T$_1$({ref_label})", fontsize=8)
         bx.grid(True, ls=":", lw=0.5, alpha=0.6)

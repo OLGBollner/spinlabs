@@ -230,6 +230,17 @@ sizes and methods in one graph, one colour per entry.
   the −S transitions), and the production settings
   (second-order pair treatment, direct model, mirror projection). The
   defaults are those of `spinlabs run`.
+- **Second-order pairs** are checkboxes (sqrt, computed, diagonal,
+  diagonal-sqrt, no_axe), applied at once; at least one stays ticked. With
+  several ticked, each entry is drawn under every ticked treatment in its own
+  colour: the Spectral functions and T1 views give each treatment a line
+  style (solid, dashed, dotted, dash-dot, long dashes), and the Rates view,
+  whose line style is the process, gives each one a marker (○ □ △ ◇ ▽). The
+  legends and the report rows name the treatment. The Couplings view draws
+  one treatment, the first ticked: its first order and diagonal V^(ll) are
+  the same under every treatment. The 2D map and the T1 ratio's reference
+  (the top shown entry) also use the first ticked. The ticked set is saved
+  with the comparison.
 - **Experimental data** (`experimental_data/<defect>/*.csv`, read by
   `spinlabs.experimental`, found in the working directory or next to the
   package's data tree, or in a folder chosen with *Folder…*; the layout is in
