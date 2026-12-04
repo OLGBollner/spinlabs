@@ -528,11 +528,12 @@ run_one() {
   rm -f "$TARGET_DIR"/.scf_done "$TARGET_DIR"/.wavecar_aligned
   # The INCAR reads a CHGCAR (ICHARG = 1). An earlier attempt that left a complete one of its own
   # restarts from it; else the ground-state one from input/ goes in. VASP writes CHGCAR at the end
-  # of the SCF, so a run cut off mid-SCF leaves none, or part of one (spinlabs.vasp.restart checks).
+  # of the SCF, so a run cut off mid-SCF leaves none, or part of one (spinlabs.vasp.restart checks
+  # every block, and the magnetization density the INCAR it will run with implies).
   RESUME=no
   OWN_CHGCAR=""
   if [ -s "$TARGET_DIR/CHGCAR" ]; then
-    if OWN_CHGCAR=$(python -m spinlabs.vasp.restart "$TARGET_DIR/CHGCAR" 2>&1); then
+    if OWN_CHGCAR=$(python -m spinlabs.vasp.restart "$TARGET_DIR/CHGCAR" "$INPUT_DIR/INCAR" 2>&1); then
       RESUME=yes
     fi
   fi
