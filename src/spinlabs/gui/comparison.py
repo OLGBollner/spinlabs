@@ -944,16 +944,19 @@ class ComparisonTab(ttk.Frame):
             self._last_report = report_key
             self.update_report()
         self.app.set_status(self.status_text())
-        self._schedule_poll()
+        # What was drawn still waits for a result (pending, or 'missing' again after the worker died): poll
+        # even when the job finished meanwhile (while the figure was built), else nothing redraws it.
+        unsettled = any(status in ("pending", "missing") for status in key[1]) or "pending" in report_key[0]
+        self._schedule_poll(force=unsettled)
 
-    def _schedule_poll(self) -> None:
+    def _schedule_poll(self, *, force: bool = False) -> None:
         if self._poll_after is not None:
             try:
                 self.after_cancel(self._poll_after)
             except tk.TclError:
                 pass
             self._poll_after = None
-        if self._pending():
+        if force or self._pending():
             self._poll_after = self.after(_POLL_MS, self._poll)
 
     def _poll(self) -> None:

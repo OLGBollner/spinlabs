@@ -537,3 +537,47 @@ def test_the_diagonal_treatment_keeps_its_zero_gap_pairs_in_j2_and_the_rate(sess
     assert any(np.nanmax(v) > 0 for v in two.values())
     assert pipeline.zero_gap_pairs_left_out("sqrt") and not pipeline.zero_gap_pairs_left_out("diagonal")
     assert session._rate_groups(session.get("couplings", SETTINGS), SETTINGS) is not None  # production: left out
+
+
+def test_a_result_that_arrives_while_the_figure_is_built_is_still_drawn():
+    """The job finishes after the view drew 'computing…' but before the poll is decided: nothing is busy any
+    more, yet the view still polls once, so the finished result is drawn without another click."""
+    from types import SimpleNamespace
+
+    from spinlabs.gui.comparison import ComparisonTab
+
+    class Session:
+        def __init__(self):
+            self.state = "pending"
+
+        def status(self, *_args):
+            return self.state
+
+        def busy(self):
+            return self.state == "pending"
+
+    session = Session()
+    tab = object.__new__(ComparisonTab)  # no Tk: only the render and poll logic runs
+    polls = []
+    drawn = []
+
+    def figure(_view):
+        session.state = "ready"  # the worker finishes while this figure is built
+        return "figure"
+
+    stub = dict(
+        nested=SimpleNamespace(index=lambda _w: 0),
+        app=SimpleNamespace(executor=None, set_busy=lambda _b: None, set_status=lambda _s: None),
+        hosts=[SimpleNamespace(set_figure=drawn.append)],
+        _needs=lambda _v: [(session, SETTINGS, "couplings", ())],
+        _view_key=lambda v: (v,), _figure=figure, update_entry_tree=lambda: None,
+        _report_signature=lambda: ((), (), (), (), (), ()), update_report=lambda: None,
+        status_text=lambda: "", _pending=lambda: session.busy(),
+        after=lambda ms, fn: polls.append(fn) or "id", after_cancel=lambda _id: None,
+        _last_keys={0: None}, _last_report=None, _poll_after=None,
+    )
+    tab.__dict__.update(stub)
+    tab.render_current()
+    assert drawn == ["figure"] and len(polls) == 1  # still polls although nothing is busy now
+    tab.render_current()  # the poll: the result is ready, so the view is drawn again
+    assert len(drawn) == 2 and len(polls) == 1  # and then it stops polling
