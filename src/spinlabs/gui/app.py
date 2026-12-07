@@ -824,8 +824,7 @@ class ConvergenceApp:
         the selected row's kind."""
         tab = self.data_tab
         pad = {"padx": 4, "pady": 3}
-        box = ttk.LabelFrame(tab, text="Filters")
-        box.pack(fill=tk.X, padx=6, pady=4)
+        box = ttk.LabelFrame(tab, text="Filters")  # packed with the buttons below
         ttk.Label(box, text="Data", style="Card.TLabel").grid(row=0, column=0, sticky="w", **pad)
         kind = ttk.Combobox(box, textvariable=self.filter_kind, values=DATA_KINDS, state="readonly", width=16)
         kind.grid(row=0, column=1, sticky="ew", **pad)
@@ -863,7 +862,6 @@ class ConvergenceApp:
         self.data_tree.insert("", tk.END, iid=_CONV_ROOT, text="Convergence", open=True, tags=("group",))
         self.data_tree.insert("", tk.END, iid=_PROD_ROOT, text="Production", open=True, tags=("group",))
         self.data_tree.tag_configure("group", font=(self.family, 9, "bold"))
-        self.data_tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self._tip(self.data_tree, "Convergence: one row per defect group (its schemes below; open it as a pack "
                                   "tab). Production: one row per setup (defect, cell, method, step) with its "
                                   "latest data; select one or more (Ctrl/Shift-click) for a comparison. "
@@ -871,8 +869,21 @@ class ConvergenceApp:
         self.data_tree.bind("<<TreeviewSelect>>", lambda _e: self._on_data_select())
         self.data_tree.bind("<Double-1>", self._on_data_double_click)
 
+        # The buttons are packed first, from the bottom up, then the filters and last the list: a short
+        # sidebar (a small window, the Details panel open) shrinks the list, then the filters, never the buttons.
+        buttons = ttk.Frame(tab)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(4, 6))
+        # always shown, whichever row is selected
+        comparison_actions = ttk.Frame(tab, style="Card.TFrame")
+        comparison_actions.pack(side=tk.BOTTOM, fill=tk.X)
+        # the actions of the selected row's kind (_show_data_actions swaps them in)
+        self.data_actions = ttk.Frame(tab, style="Card.TFrame")
+        self.data_actions.pack(side=tk.BOTTOM, fill=tk.X)
+        box.pack(fill=tk.X, padx=6, pady=4)
+        self.data_tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+
         # convergence actions: open the selected group as a pack tab (its schemes are chosen in the View tab)
-        self.conv_actions = ttk.Frame(tab, style="Card.TFrame")
+        self.conv_actions = ttk.Frame(self.data_actions, style="Card.TFrame")
         open_tab = ttk.Button(self.conv_actions, text="Open tab", command=self.open_selected_group,
                               style="Accent.TButton")
         open_tab.pack(fill=tk.X, padx=6, pady=(6, 2))
@@ -880,7 +891,7 @@ class ConvergenceApp:
                             "to its tab if it is open. Choose the schemes and dates in the View tab.")
 
         # production actions: the version of the selected setup, new comparison / add to one
-        self.prod_actions = ttk.Frame(tab, style="Card.TFrame")
+        self.prod_actions = ttk.Frame(self.data_actions, style="Card.TFrame")
         row = ttk.Frame(self.prod_actions, style="Card.TFrame")
         row.pack(fill=tk.X, padx=6, pady=2)
         ttk.Label(row, text="Date", style="CardMuted.TLabel").pack(side=tk.LEFT)
@@ -897,16 +908,11 @@ class ConvergenceApp:
         self._tip(add, "Add the selected packages to the open comparison tab (a new one if none is open).")
         self._data_actions: str | None = None
 
-        # always shown, whichever row is selected: the panel above swaps in between the list and this
-        comparison_actions = ttk.Frame(tab, style="Card.TFrame")
-        comparison_actions.pack(fill=tk.X, after=self.data_tree)
         new = ttk.Button(comparison_actions, text="New comparison", command=self.new_comparison_from_selection)
         new.pack(fill=tk.X, padx=6, pady=2)
         self._tip(new, "Open a new comparison tab with the selected production packages (an empty one if none "
                        "is selected).")
 
-        buttons = ttk.Frame(tab)
-        buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(4, 6))
         open_file = ttk.Button(buttons, text="Open file…", command=self.open_files)
         open_file.pack(side=tk.LEFT, expand=True, fill=tk.X)
         self._tip(open_file, "Open a convergence .npz that is not in the registry (session only).")
@@ -921,7 +927,7 @@ class ConvergenceApp:
             return
         shown, hidden = (self.conv_actions, self.prod_actions) if kind == "conv" else (self.prod_actions, self.conv_actions)
         hidden.pack_forget()
-        shown.pack(fill=tk.X, after=self.data_tree)
+        shown.pack(fill=tk.X)
         self._data_actions = kind
 
     def _on_data_select(self) -> None:
