@@ -892,14 +892,18 @@ class ConvergenceApp:
                   "earlier packages of the same setup, newest first.")
         self.production_hidden = ttk.Label(self.prod_actions, text="", wraplength=320, style="CardMuted.TLabel")
         self.production_hidden.pack(anchor=tk.W, padx=6)
-        new = ttk.Button(self.prod_actions, text="New comparison", command=self.new_comparison_from_selection,
-                         style="Accent.TButton")
-        new.pack(fill=tk.X, padx=6, pady=(6, 2))
-        self._tip(new, "Open a new comparison tab with the selected packages.")
         add = ttk.Button(self.prod_actions, text="Add to comparison", command=self.add_to_comparison)
-        add.pack(fill=tk.X, padx=6, pady=2)
+        add.pack(fill=tk.X, padx=6, pady=(6, 2))
         self._tip(add, "Add the selected packages to the open comparison tab (a new one if none is open).")
         self._data_actions: str | None = None
+
+        # always shown, whichever row is selected: the panel above swaps in between the list and this
+        comparison_actions = ttk.Frame(tab, style="Card.TFrame")
+        comparison_actions.pack(fill=tk.X, after=self.data_tree)
+        new = ttk.Button(comparison_actions, text="New comparison", command=self.new_comparison_from_selection)
+        new.pack(fill=tk.X, padx=6, pady=2)
+        self._tip(new, "Open a new comparison tab with the selected production packages (an empty one if none "
+                       "is selected).")
 
         buttons = ttk.Frame(tab)
         buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(4, 6))
