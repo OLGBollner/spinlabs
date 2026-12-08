@@ -169,7 +169,10 @@ class ScrollableFrame(ttk.Frame):
 
     def _scrolls_itself(self, widget) -> bool:
         """Whether ``widget`` is a list or text inside this pane with more content than it shows: the wheel
-        over it is its own (Tk has already scrolled it by its class binding when the pane sees the event)."""
+        over it is its own (Tk has already scrolled it by its class binding when the pane sees the event). A widget
+        with ``owns_wheel`` set (a view that zooms with the wheel, e.g. ModeBands) always keeps the wheel."""
+        if getattr(widget, "owns_wheel", False):
+            return True
         if not isinstance(widget, (ttk.Treeview, tk.Listbox, tk.Text)):
             return False  # also a widget name Tkinter does not know (a file dialog's internals: a str)
         if not str(widget).startswith(str(self.content)):
@@ -319,3 +322,269 @@ class LogRangeSlider(tk.Canvas):
         self._drag = None
         self.set(None, None)
         self.command(None, None, True)
+
+
+class ModeBands(tk.Canvas):
+    """Phonon modes as bands along an energy axis (meV, up): one column per irrep, the components of a degenerate
+    irrep (Ex, Ey) side by side in theirs, each band coloured by its mode's IPR (light: delocalized, dark:
+    localized; log scale). Ticked modes are drawn thick in the accent colour, the selected one with a marker.
+
+    Click: ``on_toggle(row)`` for the band under the pointer; right click: ``on_select(row)`` only; wheel: zoom
+    the energy axis about the pointer; drag: pan it; double click: the whole range. ``on_hover(row or None)``
+    follows the pointer. :meth:`set_spectra` adds a strip on the right with curves along the same energy axis
+    (the spectral functions), zoomed and panned with the bands.
+    """
+
+    LEFT, RIGHT, TOP, BOTTOM = 40, 6, 20, 8  # px margins: the axis labels on the left, the column names on top
+    owns_wheel = True  # the wheel zooms the energy axis: the scrollable sidebar leaves it alone
+    PICK_PX = 5  # a click this close (px) to a band picks it
+    STRIP_PX, STRIP_GAP = 72, 6  # the curves' strip on the right (with a gap to the bands), when it is shown
+    CORNER_PX = 20  # the top right corner the strip's legend leaves free
+
+    def __init__(self, master, *, palette: Palette, on_toggle, on_select, on_hover, height: int = 440):
+        super().__init__(master, height=height, background=palette.card, highlightthickness=0, borderwidth=0)
+        self.palette = palette
+        self.on_toggle, self.on_select, self.on_hover = on_toggle, on_select, on_hover
+        self.energies = np.zeros(0)
+        self.iprs = np.zeros(0)
+        self.columns: list[str] = []
+        self.column_of = np.zeros(0, int)
+        self.half_of = np.zeros(0, int)
+        self.ticked: set[int] = set()
+        self.selected: int | None = None
+        self.hovered: int | None = None
+        self.view = (0.0, 1.0)
+        self.spectra: list[tuple[str, str, np.ndarray, np.ndarray]] = []
+        self.spectra_note: str | None = None
+        self._colors: list[str] = []
+        self._press = None
+        self.bind("<Configure>", lambda _e: self.redraw())
+        self.bind("<ButtonPress-1>", self._press_at)
+        self.bind("<B1-Motion>", self._drag)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<ButtonPress-3>", lambda e: self._pick_and(e, self.on_select))
+        self.bind("<Double-Button-1>", lambda _e: self.reset_view())
+        self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda _e: self._set_hover(None))
+        self.bind("<MouseWheel>", lambda e: self._zoom(e, 0.8 if e.delta > 0 else 1.25))
+        self.bind("<Button-4>", lambda e: self._zoom(e, 0.8))
+        self.bind("<Button-5>", lambda e: self._zoom(e, 1.25))
+
+    def set_modes(self, energies, iprs, symmetries) -> None:
+        from matplotlib import colormaps
+        from matplotlib.colors import LogNorm, to_hex
+
+        from spinlabs.gui.phonon_motion import band_columns
+
+        self.energies = np.asarray(energies, float)
+        self.iprs = np.asarray(iprs, float)
+        self.columns, self.column_of, self.half_of = band_columns(symmetries)
+        positive = self.iprs[self.iprs > 0]
+        norm = LogNorm(vmin=positive.min(), vmax=positive.max()) if positive.size and positive.min() < positive.max() else None
+        cmap = colormaps["magma_r"]
+        # the light end of the map is near white: start a little into it, so the delocalized bands show on white
+        shade = (lambda v: 0.15 + 0.85 * float(norm(v))) if norm is not None else (lambda v: 0.6)
+        self._colors = [to_hex(cmap(shade(max(v, 1e-12)))) for v in self.iprs]
+        self.reset_view()
+
+    def set_spectra(self, curves, note: str | None = None) -> None:
+        """Curves on the right of the bands along the same energy axis: ``curves`` [(label, colour, energies in
+        meV, values)], each scaled to its own maximum (their shapes beside the modes; the sizes are the comparison
+        tab's); ``note`` written in the strip instead (computing, failed). Neither: no strip."""
+        self.spectra = [(str(label), color, np.asarray(w, float), np.asarray(v, float))
+                        for label, color, w, v in (curves or [])]
+        self.spectra_note = note
+        self.redraw()
+
+    def _has_strip(self) -> bool:
+        return bool(self.spectra) or self.spectra_note is not None
+
+    def reset_view(self) -> None:
+        top = float(self.energies.max()) if self.energies.size else 1.0
+        self.view = (0.0, top * 1.03 if top > 0 else 1.0)
+        self.redraw()
+
+    # -- geometry ---------------------------------------------------------------------------------------
+
+    def _plot_box(self) -> tuple[float, float, float, float]:
+        """The bands' box (left of the curves' strip, when there is one)."""
+        w, h = max(self.winfo_width(), 80), max(self.winfo_height(), 60)
+        right = w - self.RIGHT - (self.STRIP_PX + self.STRIP_GAP if self._has_strip() else 0)
+        return self.LEFT, self.TOP, max(right, self.LEFT + 20), h - self.BOTTOM
+
+    def _strip_box(self) -> tuple[float, float, float, float]:
+        w = max(self.winfo_width(), 80)
+        _x0, y0, _x1, y1 = self._plot_box()
+        return w - self.RIGHT - self.STRIP_PX, y0, w - self.RIGHT, y1
+
+    def y_of(self, energy):
+        _x0, y0, _x1, y1 = self._plot_box()
+        lo, hi = self.view
+        return y1 - (np.asarray(energy, float) - lo) / (hi - lo) * (y1 - y0)
+
+    def energy_at(self, y: float) -> float:
+        _x0, y0, _x1, y1 = self._plot_box()
+        lo, hi = self.view
+        return lo + (y1 - y) / (y1 - y0) * (hi - lo)
+
+    def _column_span(self, column: int, half: int) -> tuple[float, float]:
+        x0, _y0, x1, _y1 = self._plot_box()
+        width = (x1 - x0) / max(len(self.columns), 1)
+        left, right = x0 + column * width + 3, x0 + (column + 1) * width - 3
+        if half == 0:
+            return left, 0.5 * (left + right) - 1
+        if half == 1:
+            return 0.5 * (left + right) + 1, right
+        return left, right
+
+    def mode_at(self, x: float, y: float) -> int | None:
+        """The band under (or within PICK_PX of) the pointer."""
+        from spinlabs.gui.phonon_motion import nearest_band
+
+        x0, y0, x1, y1 = self._plot_box()
+        if not self.columns or not (x0 <= x <= x1 and y0 - self.PICK_PX <= y <= y1 + self.PICK_PX):
+            return None
+        width = (x1 - x0) / len(self.columns)
+        column = int(min((x - x0) // width, len(self.columns) - 1))
+        half = 0 if (x - x0) - column * width < width / 2 else 1
+        per_px = (self.view[1] - self.view[0]) / max(y1 - y0, 1)
+        return nearest_band(self.energies, self.column_of, column, self.energy_at(y), self.PICK_PX * per_px,
+                            self.half_of, half)
+
+    # -- drawing ----------------------------------------------------------------------------------------
+
+    def redraw(self) -> None:
+        self.delete("all")
+        p = self.palette
+        x0, y0, x1, y1 = self._plot_box()
+        lo, hi = self.view
+        self.create_rectangle(x0, y0, x1, y1, outline=p.border)
+        for value in _nice_ticks(lo, hi, max(2, int((y1 - y0) // 45))):
+            y = float(self.y_of(value))
+            self.create_line(x0 - 4, y, x0, y, fill=p.muted)
+            self.create_text(x0 - 6, y, text=f"{value:g}", anchor="e", fill=p.muted, font=("TkDefaultFont", 7))
+        self.create_text(4, y0 - 12, text="meV", anchor="w", fill=p.muted, font=("TkDefaultFont", 7))
+        for c, name in enumerate(self.columns):
+            left, right = self._column_span(c, -1)
+            self.create_text(0.5 * (left + right), y0 - 10, text=name, fill=p.text, font=("TkDefaultFont", 8, "bold"))
+            if c:
+                self.create_line(left - 3, y0, left - 3, y1, fill=p.border)
+        shown = np.flatnonzero((self.energies >= lo) & (self.energies <= hi))
+        ys = self.y_of(self.energies)
+        # the delocalized first: the localized (darker) bands end on top where many crowd
+        for i in shown[np.argsort(self.iprs[shown])]:
+            if i in self.ticked:
+                continue
+            left, right = self._column_span(self.column_of[i], self.half_of[i])
+            self.create_line(left, ys[i], right, ys[i], fill=self._colors[i], width=1)
+        for i in sorted(self.ticked):
+            if lo <= self.energies[i] <= hi:
+                left, right = self._column_span(self.column_of[i], self.half_of[i])
+                self.create_line(left, ys[i], right, ys[i], fill=p.accent, width=3)
+        if self.selected is not None and lo <= self.energies[self.selected] <= hi:
+            left, _right = self._column_span(self.column_of[self.selected], self.half_of[self.selected])
+            y = ys[self.selected]
+            self.create_polygon(left - 1, y, left - 7, y - 4, left - 7, y + 4, fill=p.text, outline="")
+        if self._has_strip():
+            self._draw_strip()
+        self._draw_hover()
+
+    def _draw_strip(self) -> None:
+        """The curves along the energy axis, the ticked modes' energies across them (dashed)."""
+        p = self.palette
+        sx0, y0, sx1, y1 = self._strip_box()
+        lo, hi = self.view
+        self.create_rectangle(sx0, y0, sx1, y1, outline=p.border)
+        if self.spectra_note is not None and not self.spectra:
+            self.create_text(0.5 * (sx0 + sx1), 0.5 * (y0 + y1), text=self.spectra_note, fill=p.muted,
+                             width=self.STRIP_PX - 6, justify=tk.CENTER, font=("TkDefaultFont", 7))
+        # the legend in the header row, the labels side by side in their colours (clear of the corner: a help
+        # badge may sit there)
+        x = sx0 + 1
+        step = (sx1 - sx0 - self.CORNER_PX) / max(len(self.spectra), 1)
+        for label, color, _w, _v in self.spectra:
+            self.create_text(x + 0.5 * step, y0 - 10, text=label, fill=color, font=("TkDefaultFont", 7, "bold"))
+            x += step
+        for i in sorted(self.ticked):
+            if lo <= self.energies[i] <= hi:
+                y = float(self.y_of(self.energies[i]))
+                self.create_line(sx0 + 1, y, sx1 - 1, y, fill=p.accent, dash=(2, 2))
+        rows = max(int(y1 - y0), 1)
+        for _label, color, w, v in self.spectra:
+            finite = np.isfinite(v) & np.isfinite(w)
+            peak = float(np.max(v[finite])) if finite.any() else 0.0
+            if not peak > 0:
+                continue
+            inside = np.flatnonzero(finite & (w >= lo) & (w <= hi))
+            if len(inside) < 2:
+                continue
+            inside = inside[::max(1, len(inside) // (2 * rows))]  # about two points a pixel row
+            xs = sx0 + 2 + np.clip(v[inside] / peak, 0.0, 1.0) * (sx1 - sx0 - 4)
+            ys = self.y_of(w[inside])
+            self.create_line(*np.column_stack([xs, ys]).ravel().tolist(), fill=color, width=1)
+
+    def _draw_hover(self) -> None:
+        self.delete("hover")
+        i = self.hovered
+        if i is None or not (self.view[0] <= self.energies[i] <= self.view[1]):
+            return
+        left, right = self._column_span(self.column_of[i], self.half_of[i])
+        y = float(self.y_of(self.energies[i]))
+        self.create_rectangle(left - 2, y - 3, right + 2, y + 3, outline=self.palette.accent, tags="hover")
+
+    # -- interaction ------------------------------------------------------------------------------------
+
+    def _set_hover(self, row: int | None) -> None:
+        if row != self.hovered:
+            self.hovered = row
+            self._draw_hover()
+            self.on_hover(row)
+
+    def _hover(self, event) -> None:
+        if self._press is None:
+            self._set_hover(self.mode_at(event.x, event.y))
+
+    def _pick_and(self, event, action) -> None:
+        row = self.mode_at(event.x, event.y)
+        if row is not None:
+            action(row)
+
+    def _press_at(self, event) -> None:
+        self._press = (event.x, event.y, event.y, False)
+
+    def _drag(self, event) -> None:
+        if self._press is None:
+            return
+        x0, y0, last, moved = self._press
+        if not moved and abs(event.y - y0) < 3 and abs(event.x - x0) < 3:
+            return
+        shift = self.energy_at(event.y) - self.energy_at(last)
+        lo, hi = self.view
+        self.view = (lo - shift, hi - shift)
+        self._press = (x0, y0, event.y, True)
+        self.redraw()
+
+    def _release(self, event) -> None:
+        press, self._press = self._press, None
+        if press is not None and not press[3]:
+            self._pick_and(event, self.on_toggle)
+
+    def _zoom(self, event, factor: float) -> None:
+        centre = self.energy_at(event.y)
+        lo, hi = self.view
+        span = max((hi - lo) * factor, 0.05)
+        top = float(self.energies.max()) * 1.03 if self.energies.size else 1.0
+        span = min(span, top + 1.0)
+        frac = (centre - lo) / (hi - lo)
+        self.view = (centre - frac * span, centre - frac * span + span)
+        self.redraw()
+
+
+def _nice_ticks(lo: float, hi: float, count: int) -> list[float]:
+    """About ``count`` round tick values between ``lo`` and ``hi``."""
+    span = max(hi - lo, 1e-9)
+    raw = span / max(count, 1)
+    magnitude = 10 ** np.floor(np.log10(raw))
+    step = next(m * magnitude for m in (1, 2, 5, 10) if m * magnitude >= raw)
+    start = np.ceil(lo / step) * step
+    return [round(float(v), 10) for v in np.arange(start, hi + 1e-9, step)]

@@ -51,6 +51,8 @@ class GuiState:
     experiment_dir: str | None = None
     # Save figure in the paper style (spinlabs.figure_style); False: the CLI's
     paper_figures: bool = True
+    # phonon viewer tabs (spinlabs.gui.phonon_viewer.PhononViewerTab.state): the package, ticked modes, options
+    phonon_viewers: list[dict] = field(default_factory=list)
 
 
 def load_state(path: Path | None = None) -> GuiState:
@@ -82,6 +84,7 @@ def load_state(path: Path | None = None) -> GuiState:
         comparisons=[c for c in raw.get("comparisons") or [] if isinstance(c, dict) and c.get("key")],
         experiment_dir=raw.get("experiment_dir") if isinstance(raw.get("experiment_dir"), str) else None,
         paper_figures=bool(raw.get("paper_figures", True)),
+        phonon_viewers=[v for v in raw.get("phonon_viewers") or [] if isinstance(v, dict) and v.get("key") and v.get("path")],
     )
 
 

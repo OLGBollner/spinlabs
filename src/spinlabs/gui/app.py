@@ -30,6 +30,7 @@ from spinlabs.gui.analysis import ModeEntry, NormResult, PackSession
 from spinlabs.gui.catalog import Catalog, Group, Scheme
 from spinlabs.gui.collector import MainThreadCollector
 from spinlabs.gui.comparison import ComparisonTab
+from spinlabs.gui.phonon_viewer import PhononViewerTab
 from spinlabs.gui.production import (
     ProductionPackage,
     ProductionSession,
@@ -591,8 +592,8 @@ class ConvergenceApp:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.mode_cache: dict = {}
         self.catalog = Catalog()
-        self.tabs: dict[str, PackTab | ComparisonTab] = {}
-        self._tab_by_tabid: dict[str, PackTab | ComparisonTab] = {}
+        self.tabs: dict[str, PackTab | ComparisonTab | PhononViewerTab] = {}
+        self._tab_by_tabid: dict[str, PackTab | ComparisonTab | PhononViewerTab] = {}
         # Production couplings, spectra, rates and T1 are computed in a separate worker process, one job at a
         # time: the window keeps the interpreter to itself and no Tk object is ever touched by another thread
         self.executor = worker_executor()
@@ -602,6 +603,7 @@ class ConvergenceApp:
         self._production_setups: dict[str, list[ProductionPackage]] = {}
         self._production_choice: dict[str, str] = {}
         self._comparison_count = 0
+        self._viewer_count = 0
         self._syncing = False
         self._restoring = False
         self._closed = False
@@ -906,6 +908,10 @@ class ConvergenceApp:
         add = ttk.Button(self.prod_actions, text="Add to comparison", command=self.add_to_comparison)
         add.pack(fill=tk.X, padx=6, pady=(6, 2))
         self._tip(add, "Add the selected packages to the open comparison tab (a new one if none is open).")
+        viewer = ttk.Button(self.prod_actions, text="Phonon viewer", command=self.phonon_viewer_from_selection)
+        viewer.pack(fill=tk.X, padx=6, pady=2)
+        self._tip(viewer, "Open the crystal of each selected package in a 3D viewer tab: tick phonon modes to see the "
+                          "atoms move as they move them together, displaced as the perturbed structures were.")
         self._data_actions: str | None = None
 
         new = ttk.Button(comparison_actions, text="New comparison", command=self.new_comparison_from_selection)
@@ -1092,6 +1098,11 @@ class ConvergenceApp:
         versions = self._production_setups.get(package.setup_key, [])
         return versions if any(p.key == package.key for p in versions) else [package]
 
+    def production_package_at(self, path) -> ProductionPackage | None:
+        """The registered production package of a path (any version of any setup), or None."""
+        key = str(path)
+        return next((p for versions in self._production_setups.values() for p in versions if p.key == key), None)
+
     def production_session(self, package: ProductionPackage) -> ProductionSession:
         """One session per package, shared by every comparison tab (its results and caches)."""
         if package.key not in self._sessions:
@@ -1126,6 +1137,40 @@ class ConvergenceApp:
             tab.render_current()
             self._save_state()
         return tab
+
+    def new_phonon_viewer(self, package: ProductionPackage | None = None, state: dict | None = None,
+                          *, select: bool = True) -> PhononViewerTab | None:
+        """A phonon viewer tab of a production package (or restored from ``state``)."""
+        if state is None:
+            if package is None:
+                return None
+            self._viewer_count += 1
+            state = {"key": f"phonons:{self._viewer_count}", "title": f"Phonons: {package.label}",
+                     "path": str(package.path)}
+        else:
+            try:
+                self._viewer_count = max(self._viewer_count, int(str(state["key"]).rsplit(":", 1)[-1]))
+            except ValueError:
+                pass
+        tab = PhononViewerTab(self.notebook.body, self, state["key"], state.get("title") or state["key"], state)
+        self.tabs[tab.key] = tab
+        self._tab_by_tabid[str(tab)] = tab
+        self.notebook.add(tab, text=tab.title)
+        self._update_empty_state()
+        if select:
+            self.notebook.select(tab)
+            self._sync_controls_to_tab(tab)
+            tab.render_current()
+            self._save_state()
+        return tab
+
+    def phonon_viewer_from_selection(self) -> None:
+        packages = self._selected_production()
+        if not packages:
+            messagebox.showinfo("No package", "Select a production package first.")
+            return
+        for package in packages:
+            self.new_phonon_viewer(package)
 
     def new_comparison_from_selection(self) -> None:
         self.new_comparison(self._selected_production())
@@ -1607,7 +1652,7 @@ class ConvergenceApp:
     def _show_view_panel(self, tab: PackTab | ComparisonTab | None) -> None:
         """The View sidebar tab follows the open tab: a comparison's entries, view options and production
         settings (ComparisonTab.controls) while it is open, else the convergence view controls."""
-        panel = tab.controls if isinstance(tab, ComparisonTab) else self.view_scroll
+        panel = tab.controls if isinstance(tab, (ComparisonTab, PhononViewerTab)) else self.view_scroll
         for child in self.view_tab.winfo_children():
             if child is not panel and child.winfo_manager():
                 child.pack_forget()
@@ -1616,7 +1661,7 @@ class ConvergenceApp:
 
     def _sync_controls_to_tab(self, tab: PackTab | ComparisonTab) -> None:
         self._show_view_panel(tab)
-        if isinstance(tab, ComparisonTab):  # its controls are its own panel in the View tab
+        if isinstance(tab, (ComparisonTab, PhononViewerTab)):  # its controls are its own panel in the View tab
             self.mode_tree.delete(*self.mode_tree.get_children())
             self._column_combo["values"] = []
             for child in self.columns_frame.winfo_children():
@@ -1876,7 +1921,8 @@ class ConvergenceApp:
     # -- save/export -------------------------------------------------------
 
     def _default_output(self, tab: PackTab | ComparisonTab, suffix: str) -> Path:
-        folder = "comparison" if isinstance(tab, ComparisonTab) else "convergence"
+        folder = ("comparison" if isinstance(tab, ComparisonTab) else "phonons" if isinstance(tab, PhononViewerTab)
+                  else "convergence")
         return Path("figures") / folder / f"{tab.save_stem()}{suffix}"
 
     def _fill_save_menu(self, menu: tk.Menu) -> None:
@@ -1892,6 +1938,9 @@ class ConvergenceApp:
         if tab is None:
             return
         fmt = fmt.lower() if fmt.lower() in ("png", "svg", "pdf") else "png"
+        if isinstance(tab, PhononViewerTab):
+            self._save_viewer_image(tab)
+            return
         paper = bool(self.paper_figures.get())
         figure = tab.canonical_figure(paper=paper)
         default = self._default_output(tab, f".{fmt}")
@@ -1915,6 +1964,24 @@ class ConvergenceApp:
         finally:
             plt.close(figure)
         self.set_status(f"Saved figure: {path}")
+
+    def _save_viewer_image(self, tab: PhononViewerTab) -> None:
+        """The phonon viewer's 3D view as a PNG (twice the window's resolution, smoothed)."""
+        default = self._default_output(tab, ".png")
+        default.parent.mkdir(parents=True, exist_ok=True)
+        path = filedialog.asksaveasfilename(
+            title="Save image (PNG)", initialdir=str(default.parent), initialfile=default.name,
+            defaultextension=".png", filetypes=[("PNG", "*.png"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        path = Path(path).with_suffix(".png")
+        try:
+            tab.save_image(path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Save failed", str(exc))
+            return
+        self.set_status(f"Saved image: {path}")
 
     def export_csv(self) -> None:
         tab = self.active_tab
@@ -1964,6 +2031,7 @@ class ConvergenceApp:
             geometry = self.state.geometry
         tabs = [tab.state() for tab in self.tabs.values() if isinstance(tab, PackTab)]
         comparisons = [tab.state() for tab in self.tabs.values() if isinstance(tab, ComparisonTab)]
+        viewers = [tab.state() for tab in self.tabs.values() if isinstance(tab, PhononViewerTab)]
         self.state = GuiState(
             geometry=geometry,
             filters={
@@ -1978,6 +2046,7 @@ class ConvergenceApp:
             comparisons=comparisons,
             experiment_dir=self.state.experiment_dir,
             paper_figures=bool(self.paper_figures.get()),
+            phonon_viewers=viewers,
         )
         try:
             save_state(self.state)
@@ -2038,6 +2107,15 @@ class ConvergenceApp:
                 self.new_comparison(state=saved, select=False)
             except Exception:  # noqa: BLE001 -- a comparison that cannot be rebuilt is left out
                 LOGGER.exception("cannot restore comparison %s", saved.get("key"))
+                continue
+            restored = True
+        for saved in self.state.phonon_viewers:
+            if saved.get("key") in self.tabs:
+                continue
+            try:
+                self.new_phonon_viewer(state=saved, select=False)
+            except Exception:  # noqa: BLE001 -- a viewer that cannot be rebuilt is left out
+                LOGGER.exception("cannot restore phonon viewer %s", saved.get("key"))
                 continue
             restored = True
         if restored:
