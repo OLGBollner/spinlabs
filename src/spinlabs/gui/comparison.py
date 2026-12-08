@@ -24,6 +24,7 @@ from spinlabs.gui.plots import message_figure
 from spinlabs.gui.production import (
     CHANNELS,
     DIRECT_MODELS,
+    IPR_SLIDER_RANGE,
     PAIR_TREATMENTS,
     PROCESSES,
     T1_STATES,
@@ -39,7 +40,7 @@ from spinlabs.gui.production import (
     version_labels,
 )
 from spinlabs.experimental import EXPERIMENT_DIRNAME
-from spinlabs.gui.widgets import FigureHost, ReportData, ScrollableFrame, _fmt, _safe_name
+from spinlabs.gui.widgets import FigureHost, LogRangeSlider, ReportData, ScrollableFrame, _fmt, _safe_name
 
 VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1")
 _POLL_MS = 400
@@ -202,6 +203,23 @@ class ComparisonTab(ttk.Frame):
             self.channel_vars[channel] = var
         tip(box, "Δ0: V00 (A1 modes, level modulation, no transitions); Δ1: V0± (Δm = ±1); Δ2: V± (Δm = ±2). "
                  "Rates show the spin-flip channels Δ1 and Δ2.")
+
+        box = ttk.LabelFrame(body, text="Mode IPR")
+        box.pack(fill=tk.X, padx=6, pady=4)
+        self.ipr_label = ttk.Label(box, style="Card.TLabel")
+        self.ipr_label.pack(anchor=tk.W, padx=6)
+        self.ipr_slider = LogRangeSlider(box, minimum=IPR_SLIDER_RANGE[0], maximum=IPR_SLIDER_RANGE[1],
+                                         command=self._ipr_moved, palette=self.app.palette,
+                                         low=self.settings.ipr_min, high=self.settings.ipr_max)
+        self.ipr_slider.pack(fill=tk.X, padx=6, pady=(0, 4))
+        self._show_ipr_range(self.settings.ipr_min, self.settings.ipr_max)
+        tip(self.ipr_slider, "Keep only the modes whose inverse participation ratio (IPR: 1/N delocalized over N "
+                             "atoms, 1 on one atom) lies between the handles, in every view: their first-order "
+                             "couplings, and the second-order pairs with at least one of them (a pair of a local "
+                             "and a delocalized mode still acts near the defect). The rates and T1 are computed "
+                             "from those. A handle at its end: no bound. Applied when a handle is let go; a "
+                             "double click resets. The Debye direct rate needs the (delocalized) acoustic modes: "
+                             "without them it falls back to the Gaussian.")
 
         box = ttk.LabelFrame(body, text="Couplings and spectra")
         box.pack(fill=tk.X, padx=6, pady=4)
@@ -711,6 +729,7 @@ class ComparisonTab(ttk.Frame):
                 direct=self.direct_var.get(), sigma=float(self.sigma_var.get()),
                 t_min=float(self.t_vars["min"].get()), t_max=float(self.t_vars["max"].get()),
                 t_step=float(self.t_vars["step"].get()), b_field_mt=float(self.b_var.get() or 0),
+                ipr_min=self.settings.ipr_min, ipr_max=self.settings.ipr_max,
             )
         except ValueError as exc:
             messagebox.showerror("Invalid settings", str(exc) or "σ, B and the temperatures must be numbers.")
@@ -718,6 +737,22 @@ class ComparisonTab(ttk.Frame):
         self.settings = settings
         self.invalidate()
         self.render_current()
+
+    def _show_ipr_range(self, low, high) -> None:
+        if low is None and high is None:
+            text = "every mode"
+        else:
+            text = f"{'' if low is None else f'{low:g} ≤ '}IPR{'' if high is None else f' ≤ {high:g}'}"
+        self.ipr_label.configure(text=text)
+
+    def _ipr_moved(self, low, high, final: bool) -> None:
+        self._show_ipr_range(low, high)
+        if not final or (low, high) == (self.settings.ipr_min, self.settings.ipr_max):
+            return
+        self.settings = replace(self.settings, ipr_min=low, ipr_max=high)
+        self.invalidate()
+        self.render_current()
+        self.app._save_state()
 
     def _pairs_toggled(self) -> None:
         ticked = [name for name, var in self.pair_vars.items() if var.get()]
@@ -757,6 +792,8 @@ class ComparisonTab(ttk.Frame):
         s = self.settings
         self.sigma_var.set(f"{s.sigma:g}")
         self.b_var.set(f"{s.b_field_mt:g}")
+        self.ipr_slider.set(s.ipr_min, s.ipr_max)
+        self._show_ipr_range(s.ipr_min, s.ipr_max)
         for name, value in (("min", s.t_min), ("max", s.t_max), ("step", s.t_step)):
             self.t_vars[name].set(f"{value:g}")
         for name, var in self.pair_vars.items():

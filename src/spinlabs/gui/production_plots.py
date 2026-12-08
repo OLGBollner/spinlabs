@@ -6,7 +6,9 @@ item, the second-order pair treatment its data was computed with (pipeline.PAIR_
 the treatment's line style (PAIR_STYLES; in the rates, whose line style is the process, with the treatment's
 marker, PAIR_MARKERS) and its label names the treatment, so several treatments of one entry share its colour
 (the couplings view takes no treatment: the first order and the diagonal second order it draws are the same
-under every one). No Tk here (headless tests).
+under every one). The couplings and the spectral functions have an IPR strip below each column: a row per entry
+coloured by the inverse participation ratio, each mode a tick at its energy in the couplings and the IPR with the
+spectral functions' smearing below those (:func:`_ipr_strips`). No Tk here (headless tests).
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LogNorm
+from matplotlib.patches import Rectangle
+from matplotlib.ticker import NullLocator
 from matplotlib.figure import Figure
 
 from spinlabs.gui.plots import message_figure
@@ -43,6 +47,8 @@ PAIR_STYLES = {"sqrt": "-", "computed": "--", "diagonal": ":", "diagonal-sqrt": 
 PAIR_MARKERS = {"sqrt": "o", "computed": "s", "diagonal": "^", "diagonal-sqrt": "D", "no_axe": "v"}
 RATE_MARKERS_PER_LINE = 12  # about this many treatment markers along a rate line
 MAP_DYNAMIC_RANGE = 1e-6
+IPR_CMAP = "magma_r"  # light: delocalized (IPR ~ 1/N), dark: localized
+IPR_ROW_HEIGHT = 0.07  # height of one entry's IPR row, relative to a panel
 
 
 def entry_color(index: int) -> str:
@@ -69,10 +75,67 @@ def _series(entries):
     return out
 
 
-def _layout(n: int, figsize, *, rows: int = 1, dpi: int = 100):
-    fig, axes = plt.subplots(rows, max(1, n), figsize=figsize or (4.2 * max(1, n), 3.6 * rows), dpi=dpi,
-                             squeeze=False, layout="constrained")
+def _layout(n: int, figsize, *, rows: int = 1, strip: float = 0.0, dpi: int = 100):
+    """``rows`` panels per column; with ``strip`` > 0 one more row of that height (relative to a panel) below
+    them, sharing each column's energy axis (the IPR strips)."""
+    ratios = [1.0] * rows + ([strip] if strip > 0 else [])
+    fig, axes = plt.subplots(len(ratios), max(1, n), figsize=figsize or (4.2 * max(1, n), 3.6 * sum(ratios)),
+                             dpi=dpi, squeeze=False, layout="constrained", height_ratios=ratios,
+                             sharex="col" if strip > 0 else False)
     return fig, axes
+
+
+def _ipr_series(entries):
+    """(colour, energies, IPR) of each entry that has the IPR, once per entry: the pair treatments of an entry
+    share its phonons. ``entries``: (label, colour, energies, IPR or None)."""
+    out, seen = [], set()
+    for label, color, energies, iprs in entries:
+        if iprs is None or (label, color) in seen:
+            continue
+        seen.add((label, color))
+        out.append((color, np.asarray(energies, float), np.asarray(iprs, float)))
+    return out
+
+
+def _ipr_strip_height(series) -> float:
+    return IPR_ROW_HEIGHT * (len(series) + 2) if series else 0.0  # room for the colour bar's ticks
+
+
+def _ipr_strips(fig: Figure, axes, series, *, smeared: bool = False) -> None:
+    """The IPR strip below each column (``axes``: the strip row): one row per entry (in entry order, marked at
+    the left in its colour) coloured by the IPR on one log scale for every entry, so the cells compare. Per mode
+    (``series``: mode energies, IPR), each mode a tick at its energy, the most localized drawn last so they show
+    where modes crowd; ``smeared`` (``series``: energy grid, smeared IPR, NaN left blank), a continuous band."""
+    values = np.concatenate([ipr[np.isfinite(ipr) & (ipr > 0)] for *_, ipr in series])
+    norm = LogNorm(vmin=float(values.min()), vmax=float(values.max())) if values.size else None
+    mappable = None
+    n = len(series)
+    for ax in axes:
+        for k, (color, energies, ipr) in enumerate(series):
+            row = n - 1 - k  # the first entry on top
+            if smeared:
+                band = np.ma.masked_invalid(np.clip(ipr, norm.vmin, None) if norm else ipr)[None, :]
+                mid = 0.5 * (energies[1:] + energies[:-1])  # cell edges: halfway between grid points
+                edges = np.concatenate([[2 * energies[0] - mid[0]], mid, [2 * energies[-1] - mid[-1]]])
+                mappable = ax.pcolormesh(edges, [row, row + 1], band, cmap=IPR_CMAP, norm=norm, shading="flat",
+                                         rasterized=True)
+            else:
+                order = np.argsort(ipr)
+                mappable = ax.vlines(energies[order], row, row + 1, lw=1.0, cmap=IPR_CMAP, norm=norm)
+                mappable.set_array(np.clip(ipr[order], norm.vmin, None) if norm else ipr[order])
+            ax.add_patch(Rectangle((-0.025, row / n), 0.015, 1 / n, transform=ax.transAxes, color=color,
+                                   clip_on=False))
+        ax.set_ylim(0, n)
+        ax.set_yticks([])
+        ax.set_xlabel(r"$\hbar\omega$ (meV)")
+    axes[0].set_ylabel("IPR", fontsize=8, labelpad=10)
+    if mappable is not None:
+        bar = fig.colorbar(mappable, ax=list(axes), pad=0.01, aspect=8 if n > 2 else 5)
+        # three ticks: the bottom, the (log) middle and the top of the scale
+        lo, hi = mappable.norm.vmin, mappable.norm.vmax
+        bar.set_ticks([lo, float(np.sqrt(lo * hi)), hi], labels=[f"{v:.2g}" for v in (lo, np.sqrt(lo * hi), hi)])
+        bar.ax.yaxis.set_minor_locator(NullLocator())
+        bar.ax.tick_params(labelsize=6)
 
 
 def _legend(fig: Figure, axes) -> None:
@@ -113,7 +176,8 @@ def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, 
     channels = [c for c in channels if c in CHANNEL_LABELS]
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
-    fig, axes = _layout(len(channels), figsize, rows=2, dpi=dpi)
+    ipr = _ipr_series([(label, color, *(c.kept_iprs() or (None, None))) for label, color, c in entries])  # the IPR range's modes
+    fig, axes = _layout(len(channels), figsize, rows=2, strip=_ipr_strip_height(ipr), dpi=dpi)
     for col, channel in enumerate(channels):
         for row, ylabel in enumerate((r"$|V|$ (MHz)", r"$|V^{(ll)}|$ (MHz)")):
             ax = axes[row, col]
@@ -131,7 +195,10 @@ def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, 
                 ax.set_title(f"{CHANNEL_LABELS[channel]}, first order", fontsize=9)
             else:
                 ax.set_title(r"second order, diagonal $V^{(ll)}$", fontsize=9)
-                ax.set_xlabel(r"$\hbar\omega$ (meV)")
+                if not ipr:
+                    ax.set_xlabel(r"$\hbar\omega$ (meV)")
+    if ipr:
+        _ipr_strips(fig, axes[2], ipr)
     _legend(fig, axes)
     return fig
 
@@ -142,7 +209,9 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
     channels = [c for c in channels if c in CHANNEL_LABELS]
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
-    fig, axes = _layout(len(channels), figsize, rows=2, dpi=dpi)
+    # the entries' own labels: a pair treatment's series shares the entry's phonons (one IPR row)
+    ipr = _ipr_series([(item[0], item[1], *(item[2].get("ipr") or (None, None))) for item in entries])
+    fig, axes = _layout(len(channels), figsize, rows=2, strip=_ipr_strip_height(ipr), dpi=dpi)
     for col, channel in enumerate(channels):
         for row, (kind, ylabel) in enumerate((("one", r"$J^{(1)}$ (MHz$^2$/meV)"),
                                               ("two", r"$J^{(2)}(\omega,\omega)$ (MHz$^2$/meV$^2$)"))):
@@ -161,8 +230,10 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
                 ax.set_ylabel(ylabel)
             if row == 0:
                 ax.set_title(f"{CHANNEL_LABELS[channel]}, $\\sigma$ = {sigma:g} meV", fontsize=9)
-            else:
+            elif not ipr:
                 ax.set_xlabel(r"$\hbar\omega$ (meV)")
+    if ipr:
+        _ipr_strips(fig, axes[2], ipr, smeared=True)
     _legend(fig, axes)
     return fig
 

@@ -21,6 +21,9 @@ from spinlabs.gui.production import (
     ProductionSession,
     Settings,
     initial_state,
+    keep_modes,
+    pair_kept,
+    smeared_ipr,
     production_packages,
     rate_direction,
 )
@@ -91,6 +94,95 @@ def test_rates_and_t1_are_rate_series_and_t1_details(session):
         ref = pipeline.t1_details(temps, rates.total(pipeline.PRODUCTION_PROCESSES), expected, 1.0)[0]
         assert np.array_equal(t1, ref, equal_nan=True)
     assert rates.total(PROCESSES["total"])[rate_direction(1.0, "d1")][-1] > 0
+
+
+def test_ipr_range_settings_and_cache_keys():
+    assert Settings().ipr_range is None and Settings().coupling_key() == ("sqrt", Settings().mirror_projection)
+    low_only, both = Settings(ipr_min=0.01), Settings(ipr_min=0.01, ipr_max=0.2)
+    assert low_only.ipr_range == (0.01, np.inf) and both.ipr_range == (0.01, 0.2)
+    keys = {s.coupling_key() for s in (Settings(), low_only, both, Settings(ipr_max=0.2))}
+    assert len(keys) == 4 and both.rate_key()[:3] == both.coupling_key()  # the rates follow the range
+    for bad in ({"ipr_min": 0.0}, {"ipr_max": 1.5}, {"ipr_min": 0.2, "ipr_max": 0.1}, {"ipr_min": 0.1, "ipr_max": 0.1}):
+        with pytest.raises(ValueError):
+            Settings(**bad)
+    assert Settings.from_dict(both.to_dict()) == both
+
+
+def test_keep_modes_zeroes_the_modes_outside_and_the_pairs_of_two_of_them():
+    from spinlabs.models import SpinPhononCouplingData
+
+    kept = np.array([True, False, True, False])
+    assert np.array_equal(pair_kept(kept), [[1, 1, 1, 1], [1, 0, 1, 0], [1, 1, 1, 1], [1, 0, 1, 0]])
+    v1, v2 = np.arange(1.0, 5.0), np.arange(1.0, 17.0).reshape(4, 4)
+    data = SpinPhononCouplingData(order=1, defect="NV", cell_size=64, pert_scale=0.1, frequencies=np.arange(4.0),
+                                  V_0_0=v1, V_p_m=2 * v1, V_0_pm=3 * v1, V2_0_0=v2, V2_p_m=2 * v2, V2_0_pm=None)
+    out = keep_modes(data, kept)
+    assert np.array_equal(out.V_0_0, [1, 0, 3, 0]) and np.array_equal(out.V_p_m, [2, 0, 6, 0])
+    # a pair with one kept mode stays (a local x delocalized pair still acts near the defect)
+    assert np.array_equal(out.V2_0_0, np.where(pair_kept(kept), v2, 0)) and out.V2_0_pm is None
+    assert out.V2_0_0[0, 1] == v2[0, 1] and out.V2_0_0[1, 3] == 0 and np.array_equal(data.V_0_0, v1)  # a copy
+
+
+def test_an_ipr_range_filters_the_couplings_spectra_and_rates(session):
+    from dataclasses import replace
+
+    c = session.get("couplings", SETTINGS)
+    c.iprs[:] = [0.5, 0.05, 0.5, 0.05]  # the fixture's modes all have 0.5: two of them delocalized for the test
+    kept = c.iprs >= 0.1
+    s = replace(SETTINGS, ipr_min=0.1)
+    f = session.get("couplings", s)
+    assert np.array_equal(f.kept, kept) and f.coupling_path != c.coupling_path
+    for channel in c.first:
+        assert np.array_equal(f.first[channel], np.where(kept, c.first[channel], 0))
+        assert np.array_equal(f.second[channel], np.where(pair_kept(kept), c.second[channel], 0))
+    assert np.array_equal(f.kept_iprs()[0], c.frequencies[kept])
+    # the coupling file the rates read holds the same couplings
+    from spinlabs.models import SpinPhononCouplingData
+
+    on_disk = SpinPhononCouplingData.load(str(f.coupling_path)).to_unit("MHz")
+    for channel, (first, second) in CHANNEL_KEYS.items():
+        assert np.allclose(np.abs(getattr(on_disk, first)), f.first[channel])
+        assert np.allclose(getattr(on_disk, second), f.second[channel])
+    rates = session.get("rates", s)
+    series = pipeline.rate_series(f.coupling_path, SETTINGS.temperatures, sigma=SETTINGS.sigma, has_second_order=True,
+                                  degenerate_groups=f.deg_groups, direct="gaussian")
+    for process, by_direction in series.rates.items():
+        for direction, values in by_direction.items():
+            assert np.array_equal(rates.rates[process][direction], values)
+    spectra = session.get("spectral", s)
+    omega, j1 = spectra["one"]["d1"]
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz
+    assert trapezoid(j1, omega) == pytest.approx(np.sum(f.first["d1"] ** 2), rel=1e-3)  # only the kept modes
+    assert np.nanmax(spectra["ipr"][1]) == pytest.approx(0.5)  # the smeared IPR of the kept modes only
+    # a range nothing is in: no couplings, and no IPR strip
+    empty = session.get("couplings", replace(SETTINGS, ipr_max=0.01))
+    assert not empty.kept.any() and all(not v.any() for v in empty.first.values())
+    assert session.get("spectral", replace(SETTINGS, ipr_max=0.01))["ipr"] is None
+
+
+def test_log_range_slider_positions_and_snapping():
+    tk = pytest.importorskip("tkinter")
+    from spinlabs.gui.theme import PALETTE
+    from spinlabs.gui.widgets import LogRangeSlider, round_significant
+
+    assert round_significant(0.012345) == 0.012 and round_significant(0.5) == 0.5
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        calls = []
+        slider = LogRangeSlider(root, minimum=1e-3, maximum=1.0, palette=PALETTE,
+                                command=lambda lo, hi, final: calls.append((lo, hi, final)))
+        assert slider.fraction(None, "low") == 0 and slider.fraction(None, "high") == 1
+        assert slider.fraction(0.01, "low") == pytest.approx(1 / 3) and slider.fraction(0.1, "high") == pytest.approx(2 / 3)
+        assert slider.value_at(1 / 3, "low") == pytest.approx(0.01)
+        assert slider.value_at(0.0, "low") is None and slider.value_at(1.0, "high") is None  # the ends: no bound
+        assert slider.value_at(1.0, "low") == 1.0  # the low handle at the far end is a bound
+        slider._reset(None)
+        assert calls[-1] == (None, None, True) and (slider.low, slider.high) == (None, None)
+    finally:
+        root.destroy()
 
 
 def test_a_magnetic_field_reaches_the_rates_and_splits_the_mirror_transitions(session):
@@ -277,7 +369,8 @@ def test_figure_builders_draw_every_entry(session):
     c = session.get("couplings", SETTINGS)
     entries = [("A", "#1f77b4", c), ("B", "#d62728", c)]
     fig = pplots.build_coupling_figure(entries, ["d1", "d2"])  # as the spectral functions: a column per channel
-    assert len(fig.axes) == 4 and all(len(ax.collections) == 2 and not ax.lines for ax in fig.axes)
+    # 2 x 2 panels, the IPR strip below each column, and its colour bar
+    assert len(fig.axes) == 7 and all(len(ax.collections) == 2 and not ax.lines for ax in fig.axes[:4])
     # one vertical line per mode with a coupling, from just below the smallest one (log scale) up to |V|
     values = np.abs(np.asarray(c.first["d1"], float))
     segments = fig.axes[0].collections[0].get_segments()
@@ -292,7 +385,7 @@ def test_figure_builders_draw_every_entry(session):
     assert "first order" in top.get_title() and "second order" in bottom.get_title()
     spectra = session.get("spectral", SETTINGS)
     fig = pplots.build_spectral_figure([("A", "#1f77b4", spectra)], ["d1"], SETTINGS.sigma)
-    assert len(fig.axes) == 2
+    assert len(fig.axes) == 4  # J1, J2, the IPR strip and its colour bar
     fig = pplots.build_map_figure("A", session.get("spectral_map", SETTINGS), ["d1", "d2"], SETTINGS.sigma)
     assert any(ax.collections for ax in fig.axes)
     rates = session.get("rates", SETTINGS)
@@ -303,6 +396,65 @@ def test_figure_builders_draw_every_entry(session):
     fig = pplots.build_t1_figure([("A", "#1f77b4", t1), ("B", "#d62728", t1)], ratio=True)
     assert len(fig.axes) == 2
     assert np.allclose(fig.axes[1].lines[0].get_ydata(), 1.0)  # B / A of the same data
+
+
+def test_ipr_strip_below_each_column_colours_every_mode_by_its_ipr(session):
+    c = session.get("couplings", SETTINGS)
+    assert c.iprs is not None and len(c.iprs) == len(c.frequencies)
+    assert np.allclose(c.iprs, _manager(session).spectrum.get_ipr())
+    spectra = session.get("spectral", SETTINGS)
+    omega, ipr = spectra["ipr"]  # with J1's smearing, on its grid
+    assert np.array_equal(omega, spectra["one"]["d1"][0])
+    assert np.allclose(ipr[np.isfinite(ipr)], 0.5)  # every mode of the fixture has IPR 0.5: so has their mean
+
+    fig = pplots.build_coupling_figure([("A", "#1f77b4", c), ("B", "#d62728", c)], ["d1", "d2"])
+    strips = fig.axes[4:6]
+    for strip in strips:
+        assert strip.get_ylim() == (0, 2) and len(strip.collections) == 2  # a row per entry
+        top = strip.collections[0]  # the first entry, in the top row
+        segments = top.get_segments()
+        assert len(segments) == len(c.frequencies) and all(seg[0, 1] == 1 and seg[1, 1] == 2 for seg in segments)
+        order = np.argsort(c.iprs)  # the most localized drawn last
+        assert np.allclose([seg[0, 0] for seg in segments], c.frequencies[order])
+        assert np.allclose(top.get_array(), c.iprs[order])
+        # one log scale for every entry (the colour bar widens it when every IPR is the same, as here)
+        assert isinstance(top.norm, matplotlib.colors.LogNorm) and top.norm is strip.collections[1].norm
+        assert top.norm.vmin <= c.iprs.min() <= c.iprs.max() <= top.norm.vmax
+        assert [patch.get_facecolor()[:3] for patch in strip.patches] == [
+            matplotlib.colors.to_rgb("#1f77b4"), matplotlib.colors.to_rgb("#d62728")]
+        assert strip.get_shared_x_axes().joined(strip, fig.axes[2 + strips.index(strip)])  # the column's energy axis
+    bar = fig.axes[-1]  # the colour bar: ticks at its bottom, log middle and top only
+    lo, hi = strips[0].collections[0].norm.vmin, strips[0].collections[0].norm.vmax
+    assert np.allclose(bar.get_yticks(), [lo, np.sqrt(lo * hi), hi]) and not bar.yaxis.get_minor_locator()()
+    # the spectral functions: the smeared IPR as a band; several pair treatments of one entry share its phonons
+    pair = [("A", "#1f77b4", spectra, "sqrt"), ("A", "#1f77b4", spectra, "computed")]
+    strip = pplots.build_spectral_figure(pair, ["d1"], SETTINGS.sigma).axes[2]
+    assert strip.get_ylim() == (0, 1) and len(strip.collections) == 1  # one row
+    band = strip.collections[0]
+    assert isinstance(band, matplotlib.collections.QuadMesh) and band.get_array().size == omega.size
+    assert np.array_equal(np.ma.getmaskarray(band.get_array()).ravel(), ~np.isfinite(ipr))  # blank far from modes
+
+    # no IPR (a spectrum without eigenvectors): the figures as before, without a strip
+    from dataclasses import replace
+
+    fig = pplots.build_coupling_figure([("A", "#1f77b4", replace(c, iprs=None))], ["d1"])
+    assert len(fig.axes) == 2 and fig.axes[1].get_xlabel()
+    fig = pplots.build_spectral_figure([("A", "#1f77b4", {**spectra, "ipr": None})], ["d1"], SETTINGS.sigma)
+    assert len(fig.axes) == 2 and fig.axes[1].get_xlabel()
+
+
+def test_smeared_ipr_is_the_mean_ipr_of_the_nearby_modes():
+    sigma, res = 1.0, 0.1
+    omega, ipr = smeared_ipr(np.array([10.0, 30.0]), np.array([0.01, 0.1]), res, sigma)
+    expected, _ = MathUtils.smear_data(np.array([10.0, 30.0]), np.array([0.01, 0.1]), res, sigma)
+    assert np.array_equal(omega, expected)  # the smear_data grid
+    assert ipr[np.argmin(abs(omega - 10))] == pytest.approx(0.01) and ipr[np.argmin(abs(omega - 30))] == pytest.approx(0.1)
+    # not scaled by how many modes lie there: two coinciding modes of IPR 0.01 give 0.01
+    _, two = smeared_ipr(np.array([10.0, 10.0]), np.array([0.01, 0.01]), res, sigma)
+    assert two[np.argmin(abs(omega - 10))] == pytest.approx(0.01)
+    near = np.abs(omega - 10) <= 2.9 * sigma
+    far = (np.abs(omega - 10) > 3.1 * sigma) & (np.abs(omega - 30) > 3.1 * sigma)
+    assert np.isfinite(ipr[near]).all() and np.isnan(ipr[far]).all()  # blank beyond IPR_SMEAR_REACH sigma
 
 
 def test_several_pair_treatments_share_the_entry_colour_and_differ_in_style(session):
