@@ -17,6 +17,7 @@ this seam.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
@@ -856,16 +857,30 @@ def tensor_irrep_fractions(tensor: np.ndarray, pg_symbol: str = "3m") -> dict[st
     """
     if pg_symbol not in CANONICAL_OPERATIONS:
         raise ValueError(f"No canonical operations for point group '{pg_symbol}'.")
-    table = CHARACTER_TABLES[pg_symbol]
-    ops = CANONICAL_OPERATIONS[pg_symbol]
+    names, projectors = _tensor_projectors(pg_symbol)
     tensor = np.asarray(tensor, dtype=float)
     norm = np.linalg.norm(tensor)
-    out = {}
-    for name in _irrep_names(table):
+    if not norm > 0:
+        return dict.fromkeys(names, 0.0)
+    sizes = np.linalg.norm(projectors @ tensor.ravel(), axis=1) / norm
+    return {name: float(size) for name, size in zip(names, sizes)}
+
+
+@lru_cache(maxsize=None)
+def _tensor_projectors(pg_symbol: str) -> tuple[tuple[str, ...], np.ndarray]:
+    """(irrep names, their projectors on flattened 3x3 tensors, (irreps, 9, 9)): T -> R T R^T is
+    kron(R, R) on the row-major flattening, so each projector is one matrix, made once per group
+    (the response check projects every one of thousands of ZFS changes)."""
+    table = CHARACTER_TABLES[pg_symbol]
+    ops = CANONICAL_OPERATIONS[pg_symbol]
+    names = tuple(_irrep_names(table))
+    projectors = []
+    for name in names:
         chars = _per_op_characters(table, name)
-        projected = chars[0] / len(ops) * sum(c * R @ tensor @ R.T for c, R in zip(chars, ops))
-        out[name] = float(np.linalg.norm(projected) / norm) if norm > 0 else 0.0
-    return out
+        projectors.append(chars[0] / len(ops) * sum(c * np.kron(R, R) for c, R in zip(chars, ops)))
+    out = np.array(projectors)
+    out.setflags(write=False)
+    return names, out
 
 
 def direct_product(pg_symbol: str, sym_a: str, sym_b: str) -> list[str]:
@@ -874,11 +889,18 @@ def direct_product(pg_symbol: str, sym_a: str, sym_b: str) -> list[str]:
     By character orthogonality, n_G = (1/|G|) sum_g chi_a(g) chi_b(g) chi_G(g), over the
     per-operation characters of CHARACTER_TABLES (real for the groups listed there).
     """
+    return list(_direct_product(pg_symbol, _parent_label(sym_a), _parent_label(sym_b)))
+
+
+@lru_cache(maxsize=None)
+def _direct_product(pg_symbol: str, sym_a: str, sym_b: str) -> tuple[str, ...]:
+    """direct_product of two parent irreps (cached: the response check asks for the same few products
+    thousands of times)."""
     table = CHARACTER_TABLES.get(pg_symbol)
     if table is None:
         raise ValueError(f"No character table for point group '{pg_symbol}'.")
-    a = _per_op_characters(table, _parent_label(sym_a))
-    b = _per_op_characters(table, _parent_label(sym_b))
+    a = _per_op_characters(table, sym_a)
+    b = _per_op_characters(table, sym_b)
     out = []
     for name in _irrep_names(table):
         n = float(np.sum(a * b * _per_op_characters(table, name))) / len(a)
@@ -886,7 +908,7 @@ def direct_product(pg_symbol: str, sym_a: str, sym_b: str) -> list[str]:
         if abs(n - reps) > 1e-9 or reps < 0:
             raise ValueError(f"{sym_a} x {sym_b} does not decompose into irreps of '{pg_symbol}'.")
         out.extend([name] * reps)
-    return out
+    return tuple(out)
 
 
 # Sector-presence threshold: the projector applied to a vector in its own
