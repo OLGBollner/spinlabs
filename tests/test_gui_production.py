@@ -123,7 +123,7 @@ def test_keep_modes_zeroes_the_modes_outside_and_the_pairs_of_two_of_them():
     assert out.V2_0_0[0, 1] == v2[0, 1] and out.V2_0_0[1, 3] == 0 and np.array_equal(data.V_0_0, v1)  # a copy
 
 
-def test_an_ipr_range_filters_the_couplings_spectra_and_rates(session):
+def test_an_ipr_range_filters_the_couplings_spectra_and_rates(session, monkeypatch):
     from dataclasses import replace
 
     c = session.get("couplings", SETTINGS)
@@ -131,21 +131,28 @@ def test_an_ipr_range_filters_the_couplings_spectra_and_rates(session):
     kept = c.iprs >= 0.1
     s = replace(SETTINGS, ipr_min=0.1)
     f = session.get("couplings", s)
-    assert np.array_equal(f.kept, kept) and f.coupling_path != c.coupling_path
+    assert np.array_equal(f.kept, kept) and f.coupling_path == c.coupling_path  # no filtered file of its own
     for channel in c.first:
         assert np.array_equal(f.first[channel], np.where(kept, c.first[channel], 0))
         assert np.array_equal(f.second[channel], np.where(pair_kept(kept), c.second[channel], 0))
     assert np.array_equal(f.kept_iprs()[0], c.frequencies[kept])
-    # the coupling file the rates read holds the same couplings
+    # the couplings the rates use (the coupling file of every mode, in memory, filtered) are the same
     from spinlabs.models import SpinPhononCouplingData
 
-    on_disk = SpinPhononCouplingData.load(str(f.coupling_path)).to_unit("MHz")
+    for_rates = session.rate_couplings(f).to_unit("MHz")
     for channel, (first, second) in CHANNEL_KEYS.items():
-        assert np.allclose(np.abs(getattr(on_disk, first)), f.first[channel])
-        assert np.allclose(getattr(on_disk, second), f.second[channel])
+        assert np.allclose(np.abs(getattr(for_rates, first)), f.first[channel])
+        assert np.allclose(getattr(for_rates, second), f.second[channel])
+    loads = []
+    real_load = SpinPhononCouplingData.load
+    monkeypatch.setattr(SpinPhononCouplingData, "load", lambda *a, **k: loads.append(a) or real_load(*a, **k))
+    files = set(session.cache_dir.rglob("*.npz"))
     rates = session.get("rates", s)
-    series = pipeline.rate_series(f.coupling_path, SETTINGS.temperatures, sigma=SETTINGS.sigma, has_second_order=True,
-                                  degenerate_groups=f.deg_groups, direct="gaussian")
+    assert loads == []  # the coupling file stays loaded: a new range reads no file
+    assert {p.parent.name.split("_")[0] for p in set(session.cache_dir.rglob("*.npz")) - files} == {"rates"}
+    series = pipeline.rate_series(keep_modes(real_load(str(c.coupling_path)), kept), SETTINGS.temperatures,
+                                  sigma=SETTINGS.sigma, has_second_order=True, degenerate_groups=f.deg_groups,
+                                  direct="gaussian")
     for process, by_direction in series.rates.items():
         for direction, values in by_direction.items():
             assert np.array_equal(rates.rates[process][direction], values)

@@ -529,7 +529,7 @@ class RateSeries:
 
 
 def rate_series(
-    coupling_path: str | Path,
+    coupling_path: str | Path | SpinPhononCouplingData,
     temps: Sequence[float],
     *,
     sigma: float = DEFAULT_SIGMA_MEV,
@@ -541,7 +541,8 @@ def rate_series(
     spectrum=None,
     res: float = 0.02,
 ) -> RateSeries:
-    """Transition rates of a coupling file at each temperature, every process and direction: the one rate loop.
+    """Transition rates of a coupling file (or its couplings already loaded, a SpinPhononCouplingData) at each
+    temperature, every process and direction: the one rate loop.
 
     ``sigma`` (meV) broadens each mode in the 1D and 2D spectral functions,
     standing in for the continuous phonon bands of a macroscopic crystal. The
@@ -555,7 +556,8 @@ def rate_series(
     energy grid of the 1D spectral density.
     """
     two_ph_p = Path(two_phonon_file) if two_phonon_file else None
-    calculator = TransitionRate(str(coupling_path), two_phonon_data_file=two_ph_p)
+    source = coupling_path if isinstance(coupling_path, SpinPhononCouplingData) else str(coupling_path)
+    calculator = TransitionRate(source, two_phonon_data_file=two_ph_p)
     calculator.b_field_mt = b_field_mt
     if direct == "debye":
         if spectrum is None:

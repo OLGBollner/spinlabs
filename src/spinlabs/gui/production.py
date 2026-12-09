@@ -58,6 +58,7 @@ _DATE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 CACHE_FORMAT = 2  # bump when the layout of the cached files changes
 KEEP_RESULTS = 3  # results kept in memory per kind (and T1 state); older ones come back from the disk cache
+KEEP_COUPLING_FILES = 2  # coupling files kept loaded for the rates (one NV_512 file is ~60 MB)
 _CODE_FINGERPRINT: str | None = None
 
 
@@ -494,7 +495,7 @@ class Couplings:
     spin: float
     convention: str
     phonon_file: str | None
-    coupling_path: Path  # the coupling file as the manager wrote it (J), for rate_series
+    coupling_path: Path  # the coupling file of every mode as the manager wrote it (J); the rates zero those not kept
     spectrum_path: Path  # its phonon spectrum (labels, groups), for the Debye direct rate
     iprs: np.ndarray | None = None  # inverse participation ratio per mode (None: the spectrum has no eigenvectors)
     kept: np.ndarray | None = None  # the modes in the IPR range (bool per mode; None: every mode)
@@ -622,6 +623,7 @@ class ProductionSession:
         self._died: dict[tuple, int] = {}  # times the worker process died on a computation
         self._lock = threading.Lock()
         self._digest: str | None = None
+        self._coupling_files: dict[Path, SpinPhononCouplingData] = {}  # loaded coupling files, for the rates
 
     # -- the asynchronous front -------------------------------------------------------------------------
 
@@ -759,9 +761,9 @@ class ProductionSession:
         return self.cache_dir / f"{kind}_{hashlib.sha1(text.encode()).hexdigest()[:16]}"
 
     def compute_couplings(self, settings: Settings) -> Couplings:
-        """The couplings with the production settings; with an IPR range, the first order of the modes outside it
-        and the pairs of two such modes zeroed (:func:`keep_modes`) and written to their own coupling file, which
-        the rates read."""
+        """The couplings with the production settings; with an IPR range, those of every mode (computed once and
+        kept) with the first order of the modes outside it and the pairs of two such modes zeroed (pair_kept).
+        The rates zero the same ones in the coupling file of every mode (:meth:`rate_couplings`)."""
         if settings.ipr_range is None:
             return self._all_mode_couplings(settings)
         c = self.get("couplings", replace(settings, ipr_min=None, ipr_max=None))
@@ -769,20 +771,30 @@ class ProductionSession:
             raise RuntimeError("an IPR range needs the modes' IPR, and this phonon spectrum has no eigenvectors")
         lo, hi = settings.ipr_range
         kept = (c.iprs >= lo) & (c.iprs <= hi)
-        path = self._folder("couplings", settings.coupling_key()) / "coupling.npz"
-        if not path.is_file():
-            data = keep_modes(SpinPhononCouplingData.load(str(c.coupling_path)), kept)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".coupling.{os.getpid()}.tmp.npz")  # np.savez adds .npz to a name without it
-            try:
-                data.save(tmp)
-                os.replace(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
         mask = pair_kept(kept)
         return replace(c, first={k: np.where(kept, v, 0.0) for k, v in c.first.items()},
-                       second={k: np.where(mask, v, 0.0) for k, v in c.second.items()}, coupling_path=path, kept=kept,
+                       second={k: np.where(mask, v, 0.0) for k, v in c.second.items()}, kept=kept,
                        unfiltered_first=c.first, unfiltered_second=c.second)
+
+    def rate_couplings(self, c: Couplings) -> SpinPhononCouplingData:
+        """The couplings the rates of ``c`` use: its coupling file of every mode, loaded once and kept in memory
+        (KEEP_COUPLING_FILES), with the modes outside an IPR range zeroed (:func:`keep_modes`). A new range
+        therefore costs no file read or write."""
+        data = self._coupling_file(c.coupling_path)
+        return data if c.kept is None else keep_modes(data, c.kept)
+
+    def _coupling_file(self, path: Path, data: SpinPhononCouplingData | None = None) -> SpinPhononCouplingData:
+        """A coupling file, loaded (or ``data``, just loaded from it) and kept, the least recently used dropped."""
+        with self._lock:
+            data = self._coupling_files.pop(path, None) if data is None else data
+        if data is None:
+            data = SpinPhononCouplingData.load(str(path))
+        with self._lock:
+            self._coupling_files.pop(path, None)
+            self._coupling_files[path] = data
+            for old in list(self._coupling_files)[:-KEEP_COUPLING_FILES]:
+                del self._coupling_files[old]
+        return data
 
     def _all_mode_couplings(self, settings: Settings) -> Couplings:
         folder = self._folder("couplings", settings.coupling_key())
@@ -806,7 +818,8 @@ class ProductionSession:
             }
             _write_atomic(meta_path, lambda tmp: tmp.write_text(json.dumps(meta)))
         meta = json.loads(meta_path.read_text())
-        data = SpinPhononCouplingData.load(str(coupling_path)).to_unit("MHz").frequencies_to_unit("meV")
+        data = self._coupling_file(coupling_path, SpinPhononCouplingData.load(str(coupling_path)))
+        data = data.to_unit("MHz").frequencies_to_unit("meV")
         spectrum = PhononSpectrum.load(spectrum_path)
         symmetries = [str(s) for s in (spectrum.symmetries or [])]
         iprs = spectrum.iprs
@@ -884,7 +897,7 @@ class ProductionSession:
             b_field = float(settings.b_field_mt)
             try:
                 series = pipeline.rate_series(
-                    c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
+                    self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, spectrum=spectrum, b_field_mt=b_field,
                 )
             except Exception as exc:  # noqa: BLE001 -- a spectrum the Debye fit cannot use
@@ -893,7 +906,7 @@ class ProductionSession:
                 warnings.append(f"Debye direct rate not available ({exc}); Gaussian direct rate used")
                 direct = "gaussian"
                 series = pipeline.rate_series(
-                    c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
+                    self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, b_field_mt=b_field,
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
