@@ -18,12 +18,14 @@ import numpy as np
 
 OPAQUE = 0.995  # alpha at or above: drawn in the opaque pass
 HIDDEN = 0.02  # alpha below: not drawn at all
+STRIPES = 3.5  # a striped sphere (kind 4): stripes per unit of its radius along z (7 across it)
+STRIPE_DUTY = 0.4  # ... the share of each period drawn; the rest is not drawn at all
 
 _MESH_VS = """
 #version 330
 uniform mat4 view;
 uniform mat4 proj;
-uniform int kind;  // 0 sphere, 1 cylinder, 2 cone, 3 disc
+uniform int kind;  // 0 sphere, 1 cylinder, 2 cone, 3 disc, 4 striped sphere
 in vec3 in_pos;
 in vec3 in_normal;
 in vec3 i_a;
@@ -33,10 +35,12 @@ in vec4 i_color;
 out vec3 v_normal;
 out vec3 v_view;
 out vec4 v_color;
+out vec3 v_local;  // the point on the unit mesh (a sphere's stripes)
 void main() {
     vec3 world;
     vec3 normal;
-    if (kind == 0) {
+    v_local = in_pos;
+    if (kind == 0 || kind == 4) {
         world = i_a + in_pos * i_radius;
         normal = in_normal;
     } else {
@@ -66,13 +70,18 @@ uniform int peel;  // 0 a plain draw; 1 the first peel layer; 2 a later one; 3 t
 uniform sampler2D opaque_depth;
 uniform sampler2D prev_depth;
 uniform vec2 depth_span;  // the scene's nearest and farthest view distance, for the rest's weights
+uniform int kind;
+uniform float stripes;
+uniform float stripe_duty;
 in vec3 v_normal;
 in vec3 v_view;
 in vec4 v_color;
+in vec3 v_local;
 layout(location = 0) out vec4 f_color;
 layout(location = 1) out float f_cover;  // the rest: -log(1 - alpha), summed to the transmittance
 void main() {
     f_cover = 0.0;
+    if (kind == 4 && fract(v_local.z * stripes + 0.5 * stripe_duty) > stripe_duty) discard;  // between stripes
     if (peel > 0) {
         ivec2 at = ivec2(gl_FragCoord.xy);
         if (gl_FragCoord.z >= texelFetch(opaque_depth, at, 0).r) discard;  // behind the opaque scene
@@ -340,6 +349,8 @@ class Renderer:
         self.line_prog = ctx.program(vertex_shader=_LINE_VS, fragment_shader=_LINE_FS)
         self.quad_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_QUAD_FS)
         self.mesh_prog["opaque_depth"].value = 1
+        self.mesh_prog["stripes"].value = STRIPES
+        self.mesh_prog["stripe_duty"].value = STRIPE_DUTY
         self.mesh_prog["prev_depth"].value = 2
         self.quad_prog["layer"].value = 3
         self.rest_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_REST_FS)
@@ -353,6 +364,7 @@ class Renderer:
         sphere = np.hstack([verts[tris.ravel()], verts[tris.ravel()]]).astype("f4")  # position = normal
         self._meshes = {0: ctx.buffer(sphere.tobytes()), 1: ctx.buffer(_tube(16, False).tobytes()),
                         2: ctx.buffer(_tube(16, True).tobytes()), 3: ctx.buffer(_disc(48).tobytes())}
+        self._meshes[4] = self._meshes[0]  # the striped sphere: the same mesh, the gaps left out by the shader
         self._instances: dict[int, object] = {}
         self._vaos: dict[int, object] = {}
         self._lines = None
@@ -378,10 +390,11 @@ class Renderer:
     def _render(self, kind: int, rows: np.ndarray) -> None:
         import moderngl
 
-        if kind == 3:  # a plane: both of its sides
+        two_sided = kind in (3, 4)  # a plane: both of its sides; a striped sphere: its far stripes in the gaps
+        if two_sided:
             self.ctx.disable(moderngl.CULL_FACE)
         self._vao(kind, rows).render(instances=len(rows))
-        if kind == 3:
+        if two_sided:
             self.ctx.enable(moderngl.CULL_FACE)
 
     def _peel_targets(self, size: tuple[int, int]) -> dict:
@@ -495,7 +508,8 @@ class Renderer:
 
     def draw(self, camera: Camera, size: tuple[int, int], depth: float, batches, *, lines: bool = True) -> None:
         """``batches``: [(kind, rows)] with kind 0 sphere, 1 cylinder, 2 cone, 3 disc (from its centre a along the
-        normal towards b; seen from both sides) and rows from *_instances; each split into its opaque rows and its
+        normal towards b; seen from both sides), 4 striped sphere (sphere_instances; stripes across its z, the
+        gaps not drawn) and rows from *_instances; each split into its opaque rows and its
         faded ones (depth peeled over the opaque scene)."""
         import moderngl
 

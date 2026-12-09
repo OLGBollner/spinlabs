@@ -21,6 +21,7 @@ import numpy as np
 
 from spinlabs.gui.tooltips import HelpBadge
 from spinlabs.gui.phonon_motion import (
+    ATOM_SCALE,
     LOCALIZATION_MEASURES,
     ALIGNMENT_MIRROR,
     OPERATION_NAMES,
@@ -28,6 +29,8 @@ from spinlabs.gui.phonon_motion import (
     apply_operation,
     bond_halves,
     characters,
+    covalent_radius,
+    element_color,
     focus_alpha,
     load_package_scene,
     mirror_normal,
@@ -52,6 +55,7 @@ VECTOR_RADIUS = 0.055
 HEAD_RADIUS = 0.13
 VECTOR_COLOR = (0.96, 0.6, 0.05)
 DEFECT_COLOR = (0.85, 0.2, 0.6)
+VACANCY_ALPHA = 0.45  # a ghost atom at each missing atom of the vacancy: striped, in its element's colour
 IMAGE_COLOR = (0.1, 0.7, 0.8)  # the image of the vectors under the applied operation
 AXIS_COLOR = (0.2, 0.22, 0.28)
 MIRROR_COLORS = ((0.86, 0.24, 0.2), (0.2, 0.62, 0.3), (0.25, 0.4, 0.85))  # σv1, σv2, σv3
@@ -61,7 +65,8 @@ EXAGGERATION_RANGE = (1.0, 1000.0)  # the exaggeration slider (log)
 # the help of the 3D view and the band diagram, behind their "?" badges (a hover tooltip would get in the way)
 VIEW_HELP = ("Drag: turn. Shift-drag or right/middle drag: move. Wheel: zoom. Double click: the starting view.\n"
              "Click an atom: its distance from the defect and its real amplitude (top right).\n"
-             "The magenta marker is the defect centre; the orange vectors each atom's displacement at t = 0.")
+             "The magenta marker is the defect centre; the striped ghost atoms the vacancy's missing atoms (two for "
+             "a divacancy); the orange vectors each atom's displacement at t = 0.")
 BANDS_HELP = ("The modes as bands along the energy axis, one column per irrep (Ex and Ey side by side), coloured by "
               "how localized each mode is (dark: localized; the measure: Colour by, below).\n\nClick a band to "
               "tick or untick it: the ticked modes (blue) move the crystal together, each at its own frequency "
@@ -134,6 +139,7 @@ class PhononViewerTab(ttk.Frame):
         self.vector_scale = float(state.get("vector_scale", 2.5))
         self.show_bonds = bool(state.get("bonds", True))
         self.show_cell = bool(state.get("cell", False))
+        self.show_vacancies = bool(state.get("vacancies", True))
         self.focus = bool(state.get("focus", True))
         self.focus_radius = float(state.get("focus_radius", 3.0))
         self.focus_falloff = float(state.get("focus_falloff", 1.5))
@@ -360,6 +366,14 @@ class PhononViewerTab(ttk.Frame):
         self.bonds_var = tk.BooleanVar(value=self.show_bonds)
         ttk.Checkbutton(box, text="Bonds", variable=self.bonds_var, command=self._show_changed).pack(anchor=tk.W,
                                                                                                    padx=6)
+        self.vacancies_var = tk.BooleanVar(value=self.show_vacancies)
+        vacancies = ttk.Checkbutton(box, text="Vacancies", variable=self.vacancies_var, command=self._show_changed)
+        vacancies.pack(anchor=tk.W, padx=6)
+        tip(vacancies, "A striped ghost atom at each missing atom of the defect, in its element's colour and size "
+                       "(the element the atoms around it bond to): one for a vacancy, two for a divacancy (their "
+                       "lattice sites, one bond length apart about the defect centre; a site an impurity sits on "
+                       "gets none). A single vacancy's is the centroid of its under-coordinated neighbours, the "
+                       "defect centre itself.")
         self.cell_var = tk.BooleanVar(value=self.show_cell)
         ttk.Checkbutton(box, text="Cell (centred on the defect)", variable=self.cell_var,
                         command=self._show_changed).pack(anchor=tk.W, padx=6, pady=(0, 4))
@@ -790,6 +804,7 @@ class PhononViewerTab(ttk.Frame):
         self.vector_scale = float(self.vector_var.get())
         self.show_bonds = bool(self.bonds_var.get())
         self.show_cell = bool(self.cell_var.get())
+        self.show_vacancies = bool(self.vacancies_var.get())
         self._update_labels()
         self.request_redraw()
 
@@ -823,6 +838,7 @@ class PhononViewerTab(ttk.Frame):
         self.vector_var.set(self.vector_scale)
         self.bonds_var.set(self.show_bonds)
         self.cell_var.set(self.show_cell)
+        self.vacancies_var.set(self.show_vacancies)
         self.symmetry_var.set(self.show_symmetry)
         self.operation_var.set(self.operation)
         self.image_var.set(self.move_by_image)
@@ -1035,6 +1051,11 @@ class PhononViewerTab(ttk.Frame):
             batches.append((2, np.vstack(cones)))
         if discs:
             batches.append((3, np.vstack(discs)))
+        if self.show_vacancies and len(s.vacancies):
+            symbols = s.vacancy_symbols
+            batches.append((4, sphere_instances(
+                s.vacancies, [ATOM_SCALE * covalent_radius(e) for e in symbols], [element_color(e) for e in symbols],
+                np.full(len(symbols), VACANCY_ALPHA))))
         renderer.draw(self.camera, size, self._radius, batches, lines=self.show_cell)
 
     def save_image(self, path: Path, scale: int = 2) -> None:
@@ -1116,7 +1137,7 @@ class PhononViewerTab(ttk.Frame):
             "key": self.key, "title": self.title, "path": self.path, "phonon_file": self.phonon_file,
             "convention": self.convention, "exaggeration": self.exaggeration, "speed": self.speed,
             "playing": self.playing, "vectors": self.show_vectors, "vector_scale": self.vector_scale,
-            "bonds": self.show_bonds, "cell": self.show_cell, "focus": self.focus,
+            "bonds": self.show_bonds, "cell": self.show_cell, "vacancies": self.show_vacancies, "focus": self.focus,
             "focus_radius": self.focus_radius, "focus_falloff": self.focus_falloff, "modes": modes,
             "symmetry": self.show_symmetry, "operation": self.operation, "move_by_image": self.move_by_image,
             "spectral": self.spectral, "localization": self.localization,

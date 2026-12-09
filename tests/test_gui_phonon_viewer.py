@@ -133,6 +133,39 @@ def test_camera_view_and_picking():
         assert abs(point[2] / point[3]) < 1  # the target inside the clipping volume
 
 
+def test_scene_puts_the_vacancies_in_its_frame():
+    angle = np.radians(30)
+    frame = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1.0]])
+    spectrum = _spectrum(frame=frame, centre=(0.5, 0.5, 0.5))
+    spectrum.vacancy_sites = lambda: (["Si", "C"], np.array([[0.6, 0.5, 0.5], [0.4, 0.5, 0.5]]))  # along x
+    scene = scene_from_spectrum(spectrum, convention="normalized", step=0.1)
+    assert np.allclose(scene.vacancies, np.array([[0.4, 0, 0], [-0.4, 0, 0]]) @ frame)  # about the centre, turned
+    assert scene.vacancy_symbols == ["Si", "C"]
+    assert len(_scene().vacancies) == 0  # a structure without a vacancy (the stub's cache is empty): none
+
+
+def test_a_striped_sphere_is_drawn_only_on_its_stripes():
+    ctx = _gl_context()
+    try:
+        renderer = gl_scene.Renderer(ctx)
+        fbo = ctx.simple_framebuffer((120, 120))
+        fbo.use()
+        cam = gl_scene.Camera(target=np.zeros(3), distance=8.0, pitch=0.0)  # z up the image: stripes across it
+        ghost = gl_scene.sphere_instances(np.zeros((1, 3)), [2.0], [[1, 0, 0]], [0.5])
+
+        def column(kind):
+            fbo.clear(1.0, 1.0, 1.0, 1.0)
+            renderer.draw(cam, (120, 120), 6.0, [(kind, ghost)], lines=False)
+            image = np.frombuffer(fbo.read(components=3), np.uint8).reshape(120, 120, 3).astype(int)
+            return 255 - image[30:90, 60, 1]  # down the middle: how much of the white is covered
+
+        plain, striped = column(0), column(4)
+        assert plain.min() > 40  # a faded sphere: covered all the way
+        assert (striped < 5).sum() > 10 and (striped > 40).sum() > 10  # gaps with nothing, stripes with colour
+    finally:
+        ctx.release()
+
+
 def test_meshes_and_cell():
     verts, tris = gl_scene.icosphere(2)
     assert len(tris) == 320 and np.allclose(np.linalg.norm(verts, axis=1), 1)

@@ -70,6 +70,9 @@ class PhononScene:
     defect_found: bool = True  # False: no single defect, the cell centre stands in for it
     notes: list[str] = field(default_factory=list)
     bonds: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), int))  # (B, 2) atom pairs
+    # (k, 3) the missing atoms of the defect's vacancy (one) or divacancy (two), in the same frame; none without
+    vacancies: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
+    vacancy_symbols: list[str] = field(default_factory=list)  # the element of each missing atom
     # C3v operations in the scene's (defect) frame, OPERATION_NAMES order, and each one's atom mapping
     # (atom i -> the atom it sends i onto); None without a defect frame
     operations: list[np.ndarray] | None = None
@@ -210,6 +213,8 @@ def scene_from_spectrum(spectrum: PhononSpectrum, *, convention: str, step: floa
         notes.append(f"no single defect found ({exc}); the focus is on the cell centre")
     rel = np.mod(frac - centre + 0.5, 1.0) - 0.5  # minimum image around the centre
     positions = rel @ lattice
+    vacancy_symbols, sites = spectrum.vacancy_sites() if found else ([], np.zeros((0, 3)))
+    vacancies = (np.mod(sites - centre + 0.5, 1.0) - 0.5) @ lattice
     eig = np.asarray(spectrum.eigenvectors, float)
     frame = getattr(spectrum, "frame", None)
     if frame is None:  # an older file: the frame of the structure (may not be the one its labels were made in)
@@ -224,6 +229,7 @@ def scene_from_spectrum(spectrum: PhononSpectrum, *, convention: str, step: floa
     if frame is not None:  # columns: the mirror normal, z x n and the C3 axis z (Cartesian): into that frame
         rotation = np.asarray(frame, float)
         positions, eig, lattice = positions @ rotation, eig @ rotation, lattice @ rotation
+        vacancies = vacancies @ rotation
     n_modes = len(spectrum.frequencies_mev)
     labels = (np.asarray(spectrum.original_indices, int) + 1 if spectrum.original_indices is not None
               and len(spectrum.original_indices) == n_modes else np.arange(1, n_modes + 1))
@@ -232,7 +238,8 @@ def scene_from_spectrum(spectrum: PhononSpectrum, *, convention: str, step: floa
         positions=positions, symbols=symbols, masses=np.asarray(spectrum.atomic_masses, float), eigenvectors=eig,
         frequencies_mev=np.asarray(spectrum.frequencies_mev, float), iprs=np.asarray(spectrum.get_ipr(), float),
         symmetries=[str(s) for s in (spectrum.symmetries or [""] * n_modes)], labels=labels, lattice=lattice,
-        convention=convention, step=float(step), title=title, defect_found=found, notes=notes,
+        convention=convention, step=float(step), title=title, defect_found=found, notes=notes, vacancies=vacancies,
+        vacancy_symbols=vacancy_symbols,
     )
     scene.bonds = find_bonds(scene.positions, symbols)
     if frame is not None:

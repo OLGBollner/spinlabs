@@ -21,9 +21,9 @@ LOGGER = get_logger(__name__)
 class DefectCentreError(ValueError):
     """The structure has no single defect to centre the symmetry analysis on (PhononSpectrum.defect_centre)."""
 
-# PhononSpectrum.defect_centre per structure (lattice, positions, species): the centre, or the
-# ValueError raised when there is no single one.
-_DEFECT_CENTRES: dict[tuple, np.ndarray | ValueError] = {}
+# PhononSpectrum.defect_centre per structure (lattice, positions, species): the defect it is centred on
+# (a vasp.structures.DefectLocation), or the ValueError raised when there is no single one.
+_DEFECT_CENTRES: dict[tuple, object] = {}
 
 DEFECT_RADIUS_BONDS = 2.0  # defect_participation: the weight within this many bond lengths of the defect centre
 
@@ -841,6 +841,14 @@ class PhononSpectrum:
     # concentrated on a shell 5 Angstrom out has a high IPR too. These say how near the defect it lives.
     # Weights are |e_j|^2 per atom, as for the IPR.
 
+    def _structure_key(self) -> tuple:
+        """The structure (lattice, positions, species) as a cache key (_DEFECT_CENTRES)."""
+        return (
+            np.asarray(self.lattice, dtype=float).tobytes(),
+            np.asarray(self.atom_frac_coords, dtype=float).tobytes(),
+            tuple(self.atom_symbols),
+        )
+
     def defect_centre(self) -> np.ndarray:
         """Fractional coordinates of the defect centre, where its spin sits.
 
@@ -853,11 +861,7 @@ class PhononSpectrum:
 
         # find_defect takes 1-20 s (64-576 atoms) and the symmetry analysis asks for the centre several
         # times per file, also on copies (dataclasses.replace) of the same structure: cache per structure.
-        key = (
-            np.asarray(self.lattice, dtype=float).tobytes(),
-            np.asarray(self.atom_frac_coords, dtype=float).tobytes(),
-            tuple(self.atom_symbols),
-        )
+        key = self._structure_key()
         if key not in _DEFECT_CENTRES:
             defects = find_defect(spectrum_structure(self))
             vacancies = [d for d in defects if d.defect_class in ("vacancy", "divacancy")]
@@ -866,11 +870,21 @@ class PhononSpectrum:
                 found = ", ".join(sorted(d.defect_class for d in defects)) or "none"
                 _DEFECT_CENTRES[key] = DefectCentreError(f"no single defect centre (find_defect found: {found})")
             else:
-                _DEFECT_CENTRES[key] = np.asarray(chosen[0].frac_coords, dtype=float)
-        centre = _DEFECT_CENTRES[key]
-        if isinstance(centre, DefectCentreError):
-            raise DefectCentreError(str(centre))
-        return centre.copy()
+                _DEFECT_CENTRES[key] = chosen[0]
+        defect = _DEFECT_CENTRES[key]
+        if isinstance(defect, DefectCentreError):
+            raise DefectCentreError(str(defect))
+        return np.asarray(defect.frac_coords, dtype=float).copy()
+
+    def vacancy_sites(self) -> tuple[list[str], np.ndarray]:
+        """The missing atoms of the defect defect_centre is centred on: their elements and fractional coordinates
+        (k, 3). One for a vacancy, two for a divacancy (find_defect's estimate; a site an impurity sits on left
+        out), none for a defect without a vacancy. Raises DefectCentreError like defect_centre."""
+        self.defect_centre()  # finds and caches the defect, or raises
+        defect = _DEFECT_CENTRES.get(self._structure_key())
+        sites = getattr(defect, "sites", ())
+        species = [str(s) for s in getattr(defect, "site_species", ())]
+        return species, np.array([np.asarray(s, dtype=float) for s in sites]).reshape(-1, 3)
 
     def defect_distances(self) -> np.ndarray:
         """Distance (Angstrom) of every atom from the defect centre (defect_centre), at its nearest image.
