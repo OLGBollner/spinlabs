@@ -56,6 +56,17 @@ def _pick_family(root: tk.Misc) -> str:
     return "TkDefaultFont"
 
 
+# Small labels drawn on canvases (axis ticks, column names): a clear sans first. Tk builds without Xft offer only the
+# X11 core fonts, whose default is a spaced-out bitmap face; TeX Gyre Heros (a Helvetica clone) is among them there.
+LABEL_FAMILIES = ("Inter", "Segoe UI", "DejaVu Sans", "TeX Gyre Heros", "texgyreheros", "Helvetica", "helvetica")
+
+
+def label_family(root: tk.Misc) -> str:
+    """The clearest available family of LABEL_FAMILIES for small canvas labels (else TkDefaultFont)."""
+    available = set(tkfont.families(root))
+    return next((family for family in LABEL_FAMILIES if family in available), "TkDefaultFont")
+
+
 def _set_named_font(root: tk.Misc, name: str, family: str, size: int, weight: str = "normal") -> None:
     try:
         font = tkfont.nametofont(name)

@@ -326,8 +326,8 @@ class LogRangeSlider(tk.Canvas):
 
 class ModeBands(tk.Canvas):
     """Phonon modes as bands along an energy axis (meV, up): one column per irrep, the components of a degenerate
-    irrep (Ex, Ey) side by side in theirs, each band coloured by its mode's IPR (light: delocalized, dark:
-    localized; log scale). Ticked modes are drawn thick in the accent colour, the selected one with a marker.
+    irrep (Ex, Ey) side by side in theirs, each band coloured by how localized its mode is (light: delocalized,
+    dark: localized), by default the IPR on a log scale (:meth:`set_values` for another measure). Ticked modes are drawn thick in the accent colour, the selected one with a marker.
 
     Click: ``on_toggle(row)`` for the band under the pointer; right click: ``on_select(row)`` only; wheel: zoom
     the energy axis about the pointer; drag: pan it; double click: the whole range. ``on_hover(row or None)``
@@ -338,15 +338,18 @@ class ModeBands(tk.Canvas):
     LEFT, RIGHT, TOP, BOTTOM = 40, 6, 20, 8  # px margins: the axis labels on the left, the column names on top
     owns_wheel = True  # the wheel zooms the energy axis: the scrollable sidebar leaves it alone
     PICK_PX = 5  # a click this close (px) to a band picks it
-    STRIP_PX, STRIP_GAP = 72, 6  # the curves' strip on the right (with a gap to the bands), when it is shown
+    STRIP_PX, STRIP_GAP = 84, 6  # the curves' strip on the right (with a gap to the bands), when it is shown
     CORNER_PX = 20  # the top right corner the strip's legend leaves free
+    CURVE_PX = 2  # the curves' line width
+    STICK_PX = 1  # the coupling sticks' line width
 
     def __init__(self, master, *, palette: Palette, on_toggle, on_select, on_hover, height: int = 440):
         super().__init__(master, height=height, background=palette.card, highlightthickness=0, borderwidth=0)
         self.palette = palette
         self.on_toggle, self.on_select, self.on_hover = on_toggle, on_select, on_hover
         self.energies = np.zeros(0)
-        self.iprs = np.zeros(0)
+        self.values = np.zeros(0)  # the localization measure per mode (the colours)
+        self.localized_high = True  # a high value is localized (dark)
         self.columns: list[str] = []
         self.column_of = np.zeros(0, int)
         self.half_of = np.zeros(0, int)
@@ -356,6 +359,10 @@ class ModeBands(tk.Canvas):
         self.view = (0.0, 1.0)
         self.spectra: list[tuple[str, str, np.ndarray, np.ndarray]] = []
         self.spectra_note: str | None = None
+        self.sticks: list[tuple[str, np.ndarray, np.ndarray]] = []
+        from spinlabs.gui.theme import label_family
+
+        self.family = label_family(self)
         self._colors: list[str] = []
         self._press = None
         self.bind("<Configure>", lambda _e: self.redraw())
@@ -370,29 +377,52 @@ class ModeBands(tk.Canvas):
         self.bind("<Button-4>", lambda e: self._zoom(e, 0.8))
         self.bind("<Button-5>", lambda e: self._zoom(e, 1.25))
 
-    def set_modes(self, energies, iprs, symmetries) -> None:
-        from matplotlib import colormaps
-        from matplotlib.colors import LogNorm, to_hex
-
+    def set_modes(self, energies, values, symmetries, *, localized_high: bool = True, log: bool = True) -> None:
+        """The modes: energies (meV), the localization measure per mode (``values``, e.g. the IPR) and the irrep
+        labels; ``localized_high``: a high value is localized; ``log``: a log colour scale."""
         from spinlabs.gui.phonon_motion import band_columns
 
         self.energies = np.asarray(energies, float)
-        self.iprs = np.asarray(iprs, float)
         self.columns, self.column_of, self.half_of = band_columns(symmetries)
-        positive = self.iprs[self.iprs > 0]
-        norm = LogNorm(vmin=positive.min(), vmax=positive.max()) if positive.size and positive.min() < positive.max() else None
-        cmap = colormaps["magma_r"]
-        # the light end of the map is near white: start a little into it, so the delocalized bands show on white
-        shade = (lambda v: 0.15 + 0.85 * float(norm(v))) if norm is not None else (lambda v: 0.6)
-        self._colors = [to_hex(cmap(shade(max(v, 1e-12)))) for v in self.iprs]
+        self._color_values(values, localized_high, log)
         self.reset_view()
 
-    def set_spectra(self, curves, note: str | None = None) -> None:
+    def set_values(self, values, *, localized_high: bool = True, log: bool = True) -> None:
+        """Colour the same modes by another localization measure (the view kept)."""
+        self._color_values(values, localized_high, log)
+        self.redraw()
+
+    def _color_values(self, values, localized_high: bool, log: bool) -> None:
+        from matplotlib import colormaps
+        from matplotlib.colors import LogNorm, Normalize, to_hex
+
+        self.values = np.asarray(values, float)
+        self.localized_high = bool(localized_high)
+        finite = self.values[np.isfinite(self.values)]
+        usable = finite[finite > 0] if log else finite
+        norm = None
+        if usable.size and usable.min() < usable.max():
+            norm = (LogNorm if log else Normalize)(vmin=usable.min(), vmax=usable.max())
+        cmap = colormaps["magma_r"]
+
+        # the light end of the map is near white: start a little into it, so the delocalized bands show on white
+        def shade(v: float) -> float:
+            if norm is None or not np.isfinite(v):
+                return 0.6
+            t = float(np.clip(norm(max(v, 1e-12) if log else v), 0.0, 1.0))
+            return 0.15 + 0.85 * (t if self.localized_high else 1.0 - t)
+
+        self._colors = [to_hex(cmap(shade(v))) for v in self.values]
+
+    def set_spectra(self, curves, note: str | None = None, sticks=None) -> None:
         """Curves on the right of the bands along the same energy axis: ``curves`` [(label, colour, energies in
         meV, values)], each scaled to its own maximum (their shapes beside the modes; the sizes are the comparison
-        tab's); ``note`` written in the strip instead (computing, failed). Neither: no strip."""
+        tab's); ``note`` written in the strip instead (computing, failed). Neither: no strip. ``sticks`` [(colour,
+        mode energies in meV, weights)]: a horizontal stick per mode under the curves, each set scaled to its own
+        maximum (the couplings the curves are smeared from)."""
         self.spectra = [(str(label), color, np.asarray(w, float), np.asarray(v, float))
                         for label, color, w, v in (curves or [])]
+        self.sticks = [(color, np.asarray(w, float), np.asarray(v, float)) for color, w, v in (sticks or [])]
         self.spectra_note = note
         self.redraw()
 
@@ -462,17 +492,18 @@ class ModeBands(tk.Canvas):
         for value in _nice_ticks(lo, hi, max(2, int((y1 - y0) // 45))):
             y = float(self.y_of(value))
             self.create_line(x0 - 4, y, x0, y, fill=p.muted)
-            self.create_text(x0 - 6, y, text=f"{value:g}", anchor="e", fill=p.muted, font=("TkDefaultFont", 7))
-        self.create_text(4, y0 - 12, text="meV", anchor="w", fill=p.muted, font=("TkDefaultFont", 7))
+            self.create_text(x0 - 6, y, text=f"{value:g}", anchor="e", fill=p.muted, font=(self.family, 8))
+        self.create_text(4, y0 - 12, text="meV", anchor="w", fill=p.muted, font=(self.family, 8))
         for c, name in enumerate(self.columns):
             left, right = self._column_span(c, -1)
-            self.create_text(0.5 * (left + right), y0 - 10, text=name, fill=p.text, font=("TkDefaultFont", 8, "bold"))
+            self.create_text(0.5 * (left + right), y0 - 10, text=name, fill=p.text, font=(self.family, 9, "bold"))
             if c:
                 self.create_line(left - 3, y0, left - 3, y1, fill=p.border)
         shown = np.flatnonzero((self.energies >= lo) & (self.energies <= hi))
         ys = self.y_of(self.energies)
         # the delocalized first: the localized (darker) bands end on top where many crowd
-        for i in shown[np.argsort(self.iprs[shown])]:
+        score = np.nan_to_num(self.values if self.localized_high else -self.values, nan=-np.inf)
+        for i in shown[np.argsort(score[shown], kind="stable")]:
             if i in self.ticked:
                 continue
             left, right = self._column_span(self.column_of[i], self.half_of[i])
@@ -497,18 +528,19 @@ class ModeBands(tk.Canvas):
         self.create_rectangle(sx0, y0, sx1, y1, outline=p.border)
         if self.spectra_note is not None and not self.spectra:
             self.create_text(0.5 * (sx0 + sx1), 0.5 * (y0 + y1), text=self.spectra_note, fill=p.muted,
-                             width=self.STRIP_PX - 6, justify=tk.CENTER, font=("TkDefaultFont", 7))
+                             width=self.STRIP_PX - 6, justify=tk.CENTER, font=(self.family, 8))
         # the legend in the header row, the labels side by side in their colours (clear of the corner: a help
         # badge may sit there)
         x = sx0 + 1
         step = (sx1 - sx0 - self.CORNER_PX) / max(len(self.spectra), 1)
         for label, color, _w, _v in self.spectra:
-            self.create_text(x + 0.5 * step, y0 - 10, text=label, fill=color, font=("TkDefaultFont", 7, "bold"))
+            self.create_text(x + 0.5 * step, y0 - 10, text=label, fill=color, font=(self.family, 8, "bold"))
             x += step
         for i in sorted(self.ticked):
             if lo <= self.energies[i] <= hi:
                 y = float(self.y_of(self.energies[i]))
                 self.create_line(sx0 + 1, y, sx1 - 1, y, fill=p.accent, dash=(2, 2))
+        self._draw_sticks(sx0, sx1)
         rows = max(int(y1 - y0), 1)
         for _label, color, w, v in self.spectra:
             finite = np.isfinite(v) & np.isfinite(w)
@@ -521,7 +553,24 @@ class ModeBands(tk.Canvas):
             inside = inside[::max(1, len(inside) // (2 * rows))]  # about two points a pixel row
             xs = sx0 + 2 + np.clip(v[inside] / peak, 0.0, 1.0) * (sx1 - sx0 - 4)
             ys = self.y_of(w[inside])
-            self.create_line(*np.column_stack([xs, ys]).ravel().tolist(), fill=color, width=1)
+            self.create_line(*np.column_stack([xs, ys]).ravel().tolist(), fill=color, width=self.CURVE_PX)
+
+    def _draw_sticks(self, sx0: float, sx1: float) -> None:
+        """One stick per mode and set from the strip's left edge, its length the weight over the set's maximum;
+        the longest first, so a short stick at the same energy stays visible on top."""
+        lo, hi = self.view
+        lines = []
+        for color, w, v in self.sticks:
+            finite = np.isfinite(v) & np.isfinite(w)
+            peak = float(np.max(v[finite])) if finite.any() else 0.0
+            if not peak > 0:
+                continue
+            for i in np.flatnonzero(finite & (w >= lo) & (w <= hi) & (v > 0)):
+                lines.append((min(float(v[i]) / peak, 1.0), float(w[i]), color))
+        width = sx1 - sx0 - 4
+        for fraction, energy, color in sorted(lines, key=lambda line: -line[0]):
+            y = float(self.y_of(energy))
+            self.create_line(sx0 + 2, y, sx0 + 2 + max(fraction * width, 1.0), y, fill=color, width=self.STICK_PX)
 
     def _draw_hover(self) -> None:
         self.delete("hover")

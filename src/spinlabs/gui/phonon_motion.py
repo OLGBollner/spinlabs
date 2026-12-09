@@ -23,7 +23,9 @@ DEFAULT_COVALENT = 1.0  # Angstrom, an element without a covalent radius
 BOND_TOLERANCE = 1.2  # a bond: closer than this times the sum of the covalent radii
 ATOM_SCALE = 0.45  # drawn atom radius per covalent radius (ball and stick)
 VISIBLE_DISPLACEMENT = 0.35  # Angstrom: the default exaggeration shows a typical mode's largest atom this far
-SLOWEST_PERIOD_S = 2.0  # seconds one period of the slowest active mode takes at speed 1
+SLOWEST_PERIOD_S = 2.0  # seconds one period of the slowest active mode takes at speed 1 ...
+FASTEST_PERIOD_S = 0.5  # ... unless the fastest would take less: then it takes this (~30 frames at 60 per second,
+# so a fast mode beside a slow one is drawn smoothly, not aliased into jitter or a backwards crawl)
 
 
 @lru_cache(maxsize=1)
@@ -87,6 +89,19 @@ class PhononScene:
         return ATOM_SCALE * np.array([covalent_radius(s) for s in self.symbols], dtype=float)
 
     @property
+    def weights(self) -> np.ndarray:
+        """(M, N) each atom's share of each mode (:func:`atom_weights`), computed once."""
+        if getattr(self, "_weights", None) is None:
+            self._weights = atom_weights(self.eigenvectors)
+        return self._weights
+
+    def localization(self, measure: str, radius: float = 3.0) -> np.ndarray:
+        """Each mode's :data:`LOCALIZATION_MEASURES` value (the IPR as the spectrum stores it)."""
+        if measure == "ipr":
+            return self.iprs
+        return localization(self.weights, self.distances, measure, radius)
+
+    @property
     def distances(self) -> np.ndarray:
         """Each atom's distance from the defect (Angstrom)."""
         return np.linalg.norm(self.positions, axis=1)
@@ -111,16 +126,27 @@ class PhononScene:
         return VISIBLE_DISPLACEMENT / typical if typical > 0 else 1.0
 
 
+def animation_periods(frequencies_mev) -> np.ndarray:
+    """Each mode's animation period (s at speed 1), the real frequency ratios kept: the slowest takes
+    SLOWEST_PERIOD_S, or longer when the fastest would then take less than FASTEST_PERIOD_S (a mode much faster than
+    the frame rate aliases). A zero frequency: an infinite period (it stays at its phase)."""
+    freqs = np.abs(np.asarray(frequencies_mev, float))
+    moving = freqs[freqs > 0]
+    if not moving.size:
+        return np.full(freqs.shape, np.inf)
+    scale = max(SLOWEST_PERIOD_S * float(moving.min()), FASTEST_PERIOD_S * float(moving.max()))  # meV s
+    return np.divide(scale, freqs, out=np.full(freqs.shape, np.inf), where=freqs > 0)
+
+
 def positions_at(scene: PhononScene, displacements: np.ndarray, frequencies_mev: np.ndarray, phases: np.ndarray,
                  t: float, exaggeration: float) -> tuple[np.ndarray, np.ndarray]:
     """(positions, displacement) at animation time ``t`` (s): every active mode k adds
-    d_k cos(2 pi f_k t + phase_k), its frequency relative to the slowest one (period SLOWEST_PERIOD_S), so the
-    modes keep their real frequency ratios."""
+    d_k cos(2 pi f_k t + phase_k), the modes at their real frequency ratios on the clock of
+    :func:`animation_periods`."""
     if not len(displacements):
         return scene.positions, np.zeros_like(scene.positions)
     freqs = np.abs(np.asarray(frequencies_mev, float))
-    slowest = float(freqs[freqs > 0].min()) if np.any(freqs > 0) else 1.0
-    angle = 2 * np.pi * (freqs / slowest) * t / SLOWEST_PERIOD_S + np.asarray(phases, float)
+    angle = 2 * np.pi * t / animation_periods(freqs) + np.asarray(phases, float)
     current = np.tensordot(np.cos(angle), displacements, axes=1) * exaggeration
     return scene.positions + current, current
 
@@ -231,6 +257,70 @@ def load_package_scene(path, phonon_file=None, title: str = "") -> PhononScene:
                                 title=title)
     scene.notes.append(f"phonons: {ph_path}")
     return scene
+
+
+# ---------------------------------------------------------------------------------------------------- localization
+
+
+@dataclass(frozen=True)
+class LocalizationMeasure:
+    """How localized a mode is, one number per mode, for the band colours: ``localized_high`` says which end is
+    localized (drawn dark), ``log`` the colour scale."""
+
+    name: str  # the choice's text
+    short: str  # its name in a mode's line and the table
+    localized_high: bool
+    log: bool
+    fmt: str  # format of one value
+    help: str
+
+
+LOCALIZATION_MEASURES = {
+    "ipr": LocalizationMeasure(
+        "IPR", "IPR", True, True, "{:.4f}",
+        "Σ w² over the atoms, w each atom's share of the mode (|e|², the mass-weighted eigenvector): 1 on a "
+        "single atom, 1/N spread evenly over N atoms. Says how few atoms move, not where they are."),
+    "atoms": LocalizationMeasure(
+        "Atoms (1/IPR)", "atoms", False, True, "{:.1f}",
+        "1/IPR: the number of atoms that would carry the mode if it were spread evenly over them."),
+    "median": LocalizationMeasure(
+        "Median distance (Å)", "median r", False, False, "{:.2f} Å",
+        "The distance from the defect centre within which the atoms carry half of the mode (w summed outwards)."),
+    "mean": LocalizationMeasure(
+        "Mean distance (Å)", "mean r", False, False, "{:.2f} Å",
+        "Σ w r: the mode-weighted mean distance of the atoms from the defect centre."),
+    "within": LocalizationMeasure(
+        "Share in focus radius", "share in focus", True, False, "{:.0%}",
+        "The share of the mode (Σ w) on the atoms within the focus region's radius of the defect centre "
+        "(follows the radius slider)."),
+}
+
+
+def atom_weights(eigenvectors: np.ndarray) -> np.ndarray:
+    """(M, N) each atom's share of each mode, |e|^2 normalized over the atoms (the weights of the IPR)."""
+    w = np.sum(np.asarray(eigenvectors, float) ** 2, axis=2)
+    total = w.sum(axis=1, keepdims=True)
+    return np.divide(w, total, out=np.zeros_like(w), where=total > 0)
+
+
+def localization(weights: np.ndarray, distances: np.ndarray, measure: str, radius: float = 3.0) -> np.ndarray:
+    """One value per mode of :data:`LOCALIZATION_MEASURES` ``measure`` from the atom ``weights`` (M, N) and the
+    atoms' ``distances`` from the defect (N,); ``radius`` (Angstrom) for "within"."""
+    w, d = np.asarray(weights, float), np.asarray(distances, float)
+    if measure == "ipr":
+        return np.sum(w ** 2, axis=1)
+    if measure == "atoms":
+        ipr = np.sum(w ** 2, axis=1)
+        return np.divide(1.0, ipr, out=np.full_like(ipr, np.nan), where=ipr > 0)
+    if measure == "median":
+        order = np.argsort(d, kind="stable")
+        cumulative = np.cumsum(w[:, order], axis=1)
+        return d[order][np.argmax(cumulative >= 0.5 - 1e-12, axis=1)]
+    if measure == "mean":
+        return w @ d
+    if measure == "within":
+        return w[:, d <= radius].sum(axis=1)
+    raise ValueError(f"unknown localization measure {measure!r}; expected one of {list(LOCALIZATION_MEASURES)}")
 
 
 # ---------------------------------------------------------------------------------------------------- mode bands

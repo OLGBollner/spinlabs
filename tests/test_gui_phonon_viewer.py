@@ -86,6 +86,17 @@ def test_several_modes_move_together_at_their_frequency_ratios():
     assert np.array_equal(pos, scene.positions) and not cur.any()
 
 
+def test_a_fast_mode_beside_a_slow_one_gets_enough_frames_per_period():
+    from spinlabs.gui.phonon_motion import FASTEST_PERIOD_S, SLOWEST_PERIOD_S, animation_periods
+
+    near = animation_periods([20.0, 40.0])  # close frequencies: the slowest takes its 2 s
+    assert near == pytest.approx([SLOWEST_PERIOD_S, SLOWEST_PERIOD_S / 2])
+    far = animation_periods([3.0, 160.0, 0.0])  # 53x apart: 2 s would give the fast one ~2 frames a period
+    assert far[1] == pytest.approx(FASTEST_PERIOD_S) and far[0] / far[1] == pytest.approx(160.0 / 3.0)
+    assert far[2] == np.inf  # a zero frequency stands still
+    assert np.all(animation_periods([0.0]) == np.inf)
+
+
 def test_focus_alpha_fades_beyond_the_radius():
     d = np.array([0.0, 2.0, 3.0, 4.5, 30.0])
     alpha = focus_alpha(d, radius=3.0, falloff=1.5)
@@ -309,8 +320,18 @@ def test_mode_bands_draw_the_spectra_in_a_strip_on_the_same_energy_axis():
         lines = [bands.coords(item) for item in bands.find_all()
                  if bands.type(item) == "line" and bands.itemcget(item, "fill") == "#d62728"]
         assert min(lines[0][1::2]) >= y0 - 1 and max(lines[0][1::2]) <= y1 + 1  # zoomed with the bands, clipped
+        bands.reset_view()
+        bands.set_spectra([("Δ2", "#d62728", omega, peak)], sticks=[("#123456", np.array([10.0, 50.0]),
+                                                                        np.array([1.0, 4.0]))])
+        sticks = sorted((bands.coords(item) for item in bands.find_all()
+                         if bands.type(item) == "line" and bands.itemcget(item, "fill") == "#123456"),
+                        key=lambda c: c[1])
+        assert len(sticks) == 2  # one per mode, from the strip's left edge, scaled to the largest
+        (ax0, ay, ax1, _), (bx0, by, bx1, _) = sticks  # top first: 50 meV, then 10 meV
+        assert ay == pytest.approx(float(bands.y_of(50.0))) and by == pytest.approx(float(bands.y_of(10.0)))
+        assert ax0 == bx0 >= sx0 and ax1 <= sx1 and (bx1 - bx0) == pytest.approx(0.25 * (ax1 - ax0))
         bands.set_spectra(None, note="computing…")
-        assert bands._has_strip()
+        assert bands._has_strip() and not bands.sticks
         texts = [bands.itemcget(i, "text") for i in bands.find_all() if bands.type(i) == "text"]
         assert "computing…" in texts
         bands.set_spectra(None)
@@ -327,31 +348,50 @@ def test_viewer_shows_the_spectral_functions_once_computed():
     omega = np.linspace(0, 100, 11)
     result = {"one": {ch: (omega, np.ones(11)) for ch in ("d0", "d1", "d2")}, "two": {}}
     answers = [None, result]
-    shown, scheduled = [], []
+    couplings = SimpleNamespace(frequencies=np.array([10.0, 50.0]),
+                                first={ch: np.array([1.0, 2.0]) for ch in ("d0", "d1", "d2")},
+                                second={ch: np.array([[3.0, 9.0], [9.0, -0.5]]) for ch in ("d0", "d1", "d2")})
+    coupling_answers = [None, couplings]
+    shown, scheduled, sticks_shown = [], [], []
 
     class Session:
         def get(self, kind, settings, executor=None):
-            assert kind == "spectral" and executor == "pool"
-            answer = answers.pop(0)
+            assert kind in ("spectral", "couplings") and executor == "pool"
+            answer = (answers if kind == "spectral" else coupling_answers).pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
+    def set_spectra(curves, note=None, sticks=None):
+        shown.append((curves, note))
+        sticks_shown.append(sticks)
+
     tab = SimpleNamespace(scene=object(), spectral="J1", spectral_status="", _spectral_poll=None,
-                          app=SimpleNamespace(executor="pool"),
-                          bands=SimpleNamespace(set_spectra=lambda curves, note=None: shown.append((curves, note))),
+                          app=SimpleNamespace(executor="pool"), bands=SimpleNamespace(set_spectra=set_spectra),
                           spectral_info=SimpleNamespace(configure=lambda **_k: None),
                           after=lambda ms, fn: scheduled.append(fn) or "job")
     tab._spectral_session = lambda: Session()
     tab._set_spectral_status = lambda text: setattr(tab, "spectral_status", text)
     tab._show_spectral = lambda: PhononViewerTab._show_spectral(tab)
+    tab._coupling_sticks = lambda session, spectral: PhononViewerTab._coupling_sticks(tab, session, spectral)
     PhononViewerTab._show_spectral(tab)
     assert shown[-1] == (None, "computing…") and len(scheduled) == 1 and tab._spectral_poll == "job"
-    PhononViewerTab._show_spectral(tab)  # the poll: done
+    PhononViewerTab._show_spectral(tab)  # the poll: the curves done, the couplings still loading
     curves, note = shown[-1]
     assert note is None and [c[0] for c in curves] == ["Δ0", "Δ1", "Δ2"]
-    tab.spectral = "J2"  # a package without the two-phonon part
+    assert sticks_shown[-1] is None and len(scheduled) == 2  # polled again for the sticks
     answers.append(result)
+    PhononViewerTab._show_spectral(tab)  # the sticks: |V|^2 at the mode energies
+    assert len(sticks_shown[-1]) == 3 and len(scheduled) == 2 and "sticks" in tab.spectral_status
+    _color, energies, weights = sticks_shown[-1][0]
+    assert energies.tolist() == [10.0, 50.0] and weights.tolist() == [1.0, 4.0]
+    tab.spectral = "J2"  # the diagonal pair weights |V2_ii|^2
+    answers.append({"one": {}, "two": result["one"]})
+    coupling_answers.append(couplings)
+    PhononViewerTab._show_spectral(tab)
+    _color, energies, weights = sticks_shown[-1][0]
+    assert weights.tolist() == [9.0, 0.25] and "diagonal" in tab.spectral_status
+    answers.append(result)  # a package without the two-phonon part
     PhononViewerTab._show_spectral(tab)
     assert shown[-1] == (None, "none") and "no J₂" in tab.spectral_status
     answers.append(RuntimeError("no couplings"))
@@ -512,3 +552,71 @@ def test_bond_halves_stop_at_the_atom_walls():
     np.testing.assert_allclose(mid_i[0], 0.5 * (start_i[0] + start_j[0]))
     rim = start_i[0] + np.array([0, 0.1, 0])  # on the tube's wall where it begins: exactly on atom 0's sphere
     assert np.linalg.norm(rim - positions[0]) == pytest.approx(radii[0])
+
+
+def test_the_wheel_leaves_dropdowns_and_spinboxes_alone():
+    tk = pytest.importorskip("tkinter")
+    from types import SimpleNamespace
+
+    from spinlabs.gui.app import ConvergenceApp
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        assert root.bind_class("TSpinbox", "<MouseWheel>")  # Tk steps a spinbox with the wheel by default
+        ConvergenceApp._style(SimpleNamespace(root=root))
+        for widget_class in ("TCombobox", "TSpinbox"):
+            for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                assert not root.bind_class(widget_class, event)  # the wheel scrolls the sidebar instead
+        assert root.bind_class("TSpinbox", "<Key-Up>")  # the arrows and keys still step it
+    finally:
+        root.destroy()
+
+
+def test_localization_measures_of_a_mode_on_one_atom_and_one_spread_out():
+    from spinlabs.gui.phonon_motion import LOCALIZATION_MEASURES, atom_weights, localization
+    from spinlabs.utils import MathUtils
+
+    distances = np.array([0.0, 1.0, 2.0, 3.0])
+    eig = np.zeros((2, 4, 3))
+    eig[0, 1, 0] = 1.0  # on the atom 1 Angstrom out
+    eig[1, :, 2] = 0.5  # even over the four atoms
+    w = atom_weights(eig)
+    assert w.sum(axis=1) == pytest.approx([1.0, 1.0])
+    assert localization(w, distances, "ipr") == pytest.approx(MathUtils.calc_ipr(eig))  # the library's IPR
+    assert localization(w, distances, "ipr") == pytest.approx([1.0, 0.25])
+    assert localization(w, distances, "atoms") == pytest.approx([1.0, 4.0])
+    assert localization(w, distances, "median") == pytest.approx([1.0, 1.0])  # half within 1 Angstrom
+    assert localization(w, distances, "mean") == pytest.approx([1.0, 1.5])
+    assert localization(w, distances, "within", radius=2.0) == pytest.approx([1.0, 0.75])
+    assert set(LOCALIZATION_MEASURES) == {"ipr", "atoms", "median", "mean", "within"}
+    with pytest.raises(ValueError):
+        localization(w, distances, "nonsense")
+
+
+def test_bands_recolour_by_another_measure_and_keep_their_view():
+    tk = pytest.importorskip("tkinter")
+    from spinlabs.gui.theme import PALETTE
+    from spinlabs.gui.widgets import ModeBands
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        bands = ModeBands(root, palette=PALETTE, on_toggle=lambda _r: None, on_select=lambda _r: None,
+                          on_hover=lambda _r: None, height=300)
+        bands.pack()
+        root.update()
+        bands.set_modes([10.0, 50.0, 90.0], [0.5, 0.01, 0.05], ["A1", "A1", "A1"])  # IPR: mode 0 localized
+        ipr_colors = list(bands._colors)
+        bands.view = (5.0, 60.0)
+        bands.set_values([1.0, 8.0, 4.0], localized_high=False, log=False)  # a distance: mode 0 the closest
+        assert bands.view == (5.0, 60.0) and bands.values.tolist() == [1.0, 8.0, 4.0]
+        assert bands._colors[0] == ipr_colors[0] and bands._colors[1] == ipr_colors[1]  # both ends the same
+        bands.set_values([1.0, np.nan, 4.0], localized_high=False, log=False)  # a value missing: drawn anyway
+        bands.redraw()
+    finally:
+        root.destroy()

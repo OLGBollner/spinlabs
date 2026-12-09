@@ -21,6 +21,7 @@ import numpy as np
 
 from spinlabs.gui.tooltips import HelpBadge
 from spinlabs.gui.phonon_motion import (
+    LOCALIZATION_MEASURES,
     ALIGNMENT_MIRROR,
     OPERATION_NAMES,
     PhononScene,
@@ -43,6 +44,7 @@ SPECTRAL_CHOICES = {"J1": "J₁ (one-phonon)", "J2": "J₂ diagonal (two-phonon)
 SPECTRAL_PART = {"J1": "one", "J2": "two"}
 CHANNEL_NAMES = {"d0": "Δ0", "d1": "Δ1", "d2": "Δ2"}
 CHANNEL_COLORS = {"d0": "#7f7f7f", "d1": "#2ca02c", "d2": "#d62728"}
+STICK_TEXT = {"J1": "|V|²", "J2": "diagonal |V₂(l,l)|²"}  # the sticks under each spectral function
 SPECTRAL_POLL_MS = 500
 FRAME_MS = 16  # the animation's timer (~60 frames per second; the display's rate caps it)
 BOND_RADIUS = 0.11  # Angstrom
@@ -61,8 +63,10 @@ VIEW_HELP = ("Drag: turn. Shift-drag or right/middle drag: move. Wheel: zoom. Do
              "Click an atom: its distance from the defect and its real amplitude (top right).\n"
              "The magenta marker is the defect centre; the orange vectors each atom's displacement at t = 0.")
 BANDS_HELP = ("The modes as bands along the energy axis, one column per irrep (Ex and Ey side by side), coloured by "
-              "IPR (dark: localized).\n\nClick a band to tick or untick it: the ticked modes (blue) move the crystal "
-              "together, each at its own frequency (the ratios kept; the slowest takes 2 s per period at speed 1).\n"
+              "how localized each mode is (dark: localized; the measure: Colour by, below).\n\nClick a band to "
+              "tick or untick it: the ticked modes (blue) move the crystal together, each at its own frequency "
+              "(the ratios kept; at speed 1 the slowest takes 2 s per period, or longer so that the fastest "
+              "takes at least 0.5 s: a fast mode beside a slow one would flicker).\n"
               "Right click: select a band for its amplitude and phase without ticking it (the marker).\n\n"
               "Wheel: zoom the energy axis. Drag: move along it. Double click: all of it.")
 _CONVENTION_TEXT = {"normalized": "normalized (Å)", "mass_weighted": "mass-weighted (Å·√amu)", "unweighted": "unweighted"}
@@ -138,6 +142,9 @@ class PhononViewerTab(ttk.Frame):
         self.move_by_image = bool(state.get("move_by_image", False))
         self._saved_modes = state.get("modes", [])  # [(label, amplitude, phase)], applied once loaded
         self.spectral = state.get("spectral", "J1") if state.get("spectral") in SPECTRAL_CHOICES else "J1"
+        self.localization = state.get("localization", "ipr")
+        if self.localization not in LOCALIZATION_MEASURES:
+            self.localization = "ipr"
         self.spectral_status = ""  # computing, failed (with why), or what is shown
         self._spectral_poll: str | None = None
         self._own_session = None  # with a phonon file of the viewer's own: a session of its own (not the app's)
@@ -232,6 +239,17 @@ class PhononViewerTab(ttk.Frame):
                                     wraplength=300)
         self.band_info = ttk.Label(box, text="", style="CardMuted.TLabel", wraplength=270)
         self.band_info.pack(anchor=tk.W, padx=6)
+        row = ttk.Frame(box, style="Card.TFrame")
+        row.pack(fill=tk.X, padx=4, pady=(2, 0))
+        ttk.Label(row, text="Colour by", style="Card.TLabel").pack(side=tk.LEFT)
+        self.localization_var = tk.StringVar(value=LOCALIZATION_MEASURES[self.localization].name)
+        measure = ttk.Combobox(row, textvariable=self.localization_var, state="readonly", width=20,
+                               values=[m.name for m in LOCALIZATION_MEASURES.values()])
+        measure.pack(side=tk.LEFT, padx=(6, 0), fill=tk.X, expand=True)
+        measure.bind("<<ComboboxSelected>>", lambda _e: self._localization_changed())
+        tip(measure, "How localized each mode is, for the band colours (dark: localized). w is each atom's share "
+                     "of the mode, |e|² of the mass-weighted eigenvector.\n\n"
+                     + "\n\n".join(f"{m.name}: {m.help}" for m in LOCALIZATION_MEASURES.values()))
         row = ttk.Frame(box, style="Card.TFrame")
         row.pack(fill=tk.X, padx=4, pady=(2, 0))
         ttk.Label(row, text="Spectral function", style="Card.TLabel").pack(side=tk.LEFT)
@@ -443,7 +461,9 @@ class PhononViewerTab(ttk.Frame):
                 row = index[int(label)]
                 self.params[row] = (float(amplitude), float(phase))
                 self.active.append(row)
-        self.bands.set_modes(scene.frequencies_mev, scene.iprs, scene.symmetries)
+        measure = LOCALIZATION_MEASURES[self.localization]
+        self.bands.set_modes(scene.frequencies_mev, self._localization_values(), scene.symmetries,
+                             localized_high=measure.localized_high, log=measure.log)
         self.bands.ticked = set(self.active)
         self.bands.redraw()
         self._symmetry_ready()
@@ -520,12 +540,35 @@ class PhononViewerTab(ttk.Frame):
         part = result.get(SPECTRAL_PART[self.spectral]) or {}
         curves = [(CHANNEL_NAMES[ch], CHANNEL_COLORS[ch], *part[ch]) for ch in CHANNELS if ch in part]
         if curves:
-            self.bands.set_spectra(curves)
-            self._set_spectral_status(f"{SPECTRAL_CHOICES[self.spectral]}, σ = {Settings().sigma:g} meV; each "
-                                      "channel scaled to its maximum.")
+            sticks, waiting = self._coupling_sticks(session, self.spectral)
+            self.bands.set_spectra(curves, sticks=sticks)
+            if waiting:
+                self._spectral_poll = self.after(SPECTRAL_POLL_MS, self._show_spectral)
+            what = f"; sticks: {STICK_TEXT[self.spectral]} per mode" if sticks else ""
+            self._set_spectral_status(f"{SPECTRAL_CHOICES[self.spectral]}, σ = {Settings().sigma:g} meV{what}; "
+                                      "each channel scaled to its maximum.")
         else:
             self.bands.set_spectra(None, note="none")
             self._set_spectral_status(f"This package has no {SPECTRAL_CHOICES[self.spectral]}.")
+
+    def _coupling_sticks(self, session, spectral: str = "J1"):
+        """(sticks, waiting): per channel at each mode's energy, for J1 the first-order |V_i|^2 it is smeared
+        from, for J2 the diagonal pair weights |V2_ii|^2 (TransitionRate.pair_weights); None and waiting=True while
+        the couplings are loaded on the app's worker, None alone when they failed."""
+        from spinlabs.gui.production import CHANNELS, Settings
+
+        try:
+            c = session.get("couplings", Settings(), executor=getattr(self.app, "executor", None))
+        except RuntimeError:
+            return None, False
+        if c is None:
+            return None, True
+        if spectral == "J2":
+            source = {ch: np.abs(np.diag(np.asarray(v, float))) ** 2 for ch, v in c.second.items()
+                      if np.ndim(v) == 2}
+        else:
+            source = {ch: np.asarray(v, float) ** 2 for ch, v in c.first.items()}
+        return [(CHANNEL_COLORS[ch], c.frequencies, source[ch]) for ch in CHANNELS if ch in source], False
 
     def gl_failed(self, exc) -> None:
         self.gl_error = f"OpenGL 3.3 is not available for the 3D view: {exc}"
@@ -534,6 +577,23 @@ class PhononViewerTab(ttk.Frame):
             self.gl.pack_forget()
         self.message.configure(text=self.gl_error)
         self.message.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+    def _localization_values(self) -> np.ndarray:
+        return self.scene.localization(self.localization, self.focus_radius)
+
+    def _localization_changed(self) -> None:
+        names = {m.name: key for key, m in LOCALIZATION_MEASURES.items()}
+        self.localization = names.get(self.localization_var.get(), "ipr")
+        self._recolor_bands()
+        self.app._save_state()
+
+    def _recolor_bands(self) -> None:
+        if self.scene is None:
+            return
+        measure = LOCALIZATION_MEASURES[self.localization]
+        self.bands.set_values(self._localization_values(), localized_high=measure.localized_high, log=measure.log)
+        self._band_hovered(None)
+        self._report()
 
     def _fit_distance(self) -> float:
         """The camera distance that fits the focus region (with the focus off: the cell, at most 14 Å out)."""
@@ -546,8 +606,10 @@ class PhononViewerTab(ttk.Frame):
 
     def _mode_text(self, row: int) -> str:
         s = self.scene
+        measure = LOCALIZATION_MEASURES[self.localization]
+        value = measure.fmt.format(float(self.bands.values[row])) if len(self.bands.values) > row else "?"
         return (f"mode {int(s.labels[row])} · {s.symmetries[row] or '?'} · {s.frequencies_mev[row]:.2f} meV · "
-                f"IPR {s.iprs[row]:.4f}")
+                f"{measure.short} {value}")
 
     def _band_hovered(self, row: int | None) -> None:
         if self.scene is None:
@@ -719,6 +781,8 @@ class PhononViewerTab(ttk.Frame):
         self.focus_radius = float(self.radius_var.get())
         self.focus_falloff = float(self.falloff_var.get())
         self._update_labels()
+        if self.localization == "within":  # the share follows the radius
+            self._recolor_bands()
         self.request_redraw()
 
     def _show_changed(self) -> None:
@@ -1012,7 +1076,9 @@ class PhononViewerTab(ttk.Frame):
                 + (f" ({notes})" if notes else ""))
 
     def report(self) -> ReportData:
-        columns = [("mode", "Mode", 60), ("energy", "ħω (meV)", 80), ("irrep", "Irrep", 60), ("ipr", "IPR", 80),
+        measure = LOCALIZATION_MEASURES[self.localization]
+        columns = [("mode", "Mode", 60), ("energy", "ħω (meV)", 80), ("irrep", "Irrep", 60),
+                   ("localization", measure.name, 190),
                    ("amplitude", "Amplitude (× step)", 120), ("phase", "Phase (°)", 80),
                    ("largest", "Largest atom displacement (Å)", 190)]
         if self.scene is None:
@@ -1023,7 +1089,8 @@ class PhononViewerTab(ttk.Frame):
         for k, r in enumerate(self.active):
             amplitude, phase = self.params.get(r, (1.0, 0.0))
             rows.append({"mode": str(int(s.labels[r])), "energy": f"{s.frequencies_mev[r]:.3f}",
-                         "irrep": s.symmetries[r], "ipr": f"{s.iprs[r]:.4f}", "amplitude": f"{amplitude:g}",
+                         "irrep": s.symmetries[r],
+                         "localization": measure.fmt.format(float(self.bands.values[r])), "amplitude": f"{amplitude:g}",
                          "phase": f"{phase:.0f}", "largest": f"{np.linalg.norm(disp[k], axis=1).max():.4f}"})
         details = (f"{self.title}: {s.n_atoms} atoms. Displacement {_CONVENTION_TEXT[self.convention]} at the "
                    f"package's step {s.step:g}" + ("" if self.convention == s.convention else
@@ -1052,7 +1119,7 @@ class PhononViewerTab(ttk.Frame):
             "bonds": self.show_bonds, "cell": self.show_cell, "focus": self.focus,
             "focus_radius": self.focus_radius, "focus_falloff": self.focus_falloff, "modes": modes,
             "symmetry": self.show_symmetry, "operation": self.operation, "move_by_image": self.move_by_image,
-            "spectral": self.spectral,
+            "spectral": self.spectral, "localization": self.localization,
         }
 
     def destroy(self):
