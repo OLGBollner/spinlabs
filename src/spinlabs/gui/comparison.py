@@ -755,10 +755,14 @@ class ComparisonTab(ttk.Frame):
         """How many modes the slider's range keeps, per shown entry (live while a handle is dragged), from the
         IPR of its couplings once they are computed."""
         low, high = self._ipr_shown
-        every = replace(self.settings, ipr_min=None, ipr_max=None)
+        # any couplings of the entry hold every mode's IPR (a filtered result too: only its couplings are zeroed);
+        # with a range set the worker computes the unfiltered ones itself and sends back only the filtered
+        candidates = []
+        for _name, settings in self._variants():
+            candidates += [settings, replace(settings, ipr_min=None, ipr_max=None)]
         lines, waiting = [], False
         for entry in self.shown:
-            c = entry.session.peek("couplings", every)
+            c = next((r for r in (entry.session.peek("couplings", s) for s in candidates) if r is not None), None)
             if c is None:
                 waiting = True
                 continue

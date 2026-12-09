@@ -785,14 +785,18 @@ def test_the_ipr_slider_says_how_many_modes_it_keeps():
             self.c = c
 
         def peek(self, kind, settings):
-            assert kind == "couplings" and settings.ipr_range is None  # the IPR of every mode
-            return self.c
+            assert kind == "couplings"
+            # as in the app with a range set: only the filtered result reaches this process (the worker computes
+            # the unfiltered one itself); it holds every mode's IPR
+            return self.c if settings.ipr_range is not None else None
 
     def entry(label, c):
         return SimpleNamespace(package=SimpleNamespace(label=label), session=Session(c))
 
     shown = []
-    tab = SimpleNamespace(settings=replace(SETTINGS, ipr_min=0.1), shown=shown, _ipr_shown=(None, None),
+    settings = replace(SETTINGS, ipr_min=0.1)
+    tab = SimpleNamespace(settings=settings, shown=shown, _ipr_shown=(None, None),
+                          _variants=lambda: [(None, settings)],
                           ipr_count=SimpleNamespace(configure=lambda **k: shown_text.append(k["text"])))
     shown_text = []
     shown.append(entry("NV (64) AO", SimpleNamespace(iprs=iprs)))
