@@ -16,6 +16,7 @@ from tkinter import messagebox, ttk
 import matplotlib
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
+import numpy as np
 
 from spinlabs import pipeline
 from spinlabs.figure_style import paper_style, to_paper_layout
@@ -211,7 +212,10 @@ class ComparisonTab(ttk.Frame):
         self.ipr_slider = LogRangeSlider(box, minimum=IPR_SLIDER_RANGE[0], maximum=IPR_SLIDER_RANGE[1],
                                          command=self._ipr_moved, palette=self.app.palette,
                                          low=self.settings.ipr_min, high=self.settings.ipr_max)
-        self.ipr_slider.pack(fill=tk.X, padx=6, pady=(0, 4))
+        self.ipr_slider.pack(fill=tk.X, padx=6, pady=(0, 2))
+        self.ipr_count = ttk.Label(box, style="CardMuted.TLabel", justify=tk.LEFT)
+        self.ipr_count.pack(anchor=tk.W, padx=6, pady=(0, 4))
+        self._ipr_shown = (self.settings.ipr_min, self.settings.ipr_max)  # the range the slider shows
         self._show_ipr_range(self.settings.ipr_min, self.settings.ipr_max)
         tip(self.ipr_slider, "Keep only the modes whose inverse participation ratio (IPR: 1/N delocalized over N "
                              "atoms, 1 on one atom) lies between the handles, in every view: their first-order "
@@ -744,6 +748,36 @@ class ComparisonTab(ttk.Frame):
         else:
             text = f"{'' if low is None else f'{low:g} ≤ '}IPR{'' if high is None else f' ≤ {high:g}'}"
         self.ipr_label.configure(text=text)
+        self._ipr_shown = (low, high)
+        self._show_ipr_count()
+
+    def _show_ipr_count(self) -> None:
+        """How many modes the slider's range keeps, per shown entry (live while a handle is dragged), from the
+        IPR of its couplings once they are computed."""
+        low, high = self._ipr_shown
+        every = replace(self.settings, ipr_min=None, ipr_max=None)
+        lines, waiting = [], False
+        for entry in self.shown:
+            c = entry.session.peek("couplings", every)
+            if c is None:
+                waiting = True
+                continue
+            if c.iprs is None:
+                lines.append((entry.package.label, "no IPR"))
+                continue
+            keep = np.ones(len(c.iprs), bool)
+            if low is not None:
+                keep &= c.iprs >= low
+            if high is not None:
+                keep &= c.iprs <= high
+            lines.append((entry.package.label, f"{int(keep.sum())} of {len(c.iprs)} modes kept"))
+        if len(lines) == 1 and not waiting:
+            text = lines[0][1]
+        else:
+            text = "\n".join(f"{label}: {count}" for label, count in lines)
+            if waiting:
+                text += ("\n" if text else "") + "Mode counts once the couplings are computed."
+        self.ipr_count.configure(text=text)
 
     def _ipr_moved(self, low, high, final: bool) -> None:
         self._show_ipr_range(low, high)
@@ -976,6 +1010,7 @@ class ComparisonTab(ttk.Frame):
                 self.app.set_busy(False)
             self._last_keys[view] = key
         self.update_entry_tree()
+        self._show_ipr_count()  # results may have arrived
         report_key = self._report_signature()
         if report_key != getattr(self, "_last_report", None):
             self._last_report = report_key

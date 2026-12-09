@@ -498,6 +498,9 @@ class Couplings:
     spectrum_path: Path  # its phonon spectrum (labels, groups), for the Debye direct rate
     iprs: np.ndarray | None = None  # inverse participation ratio per mode (None: the spectrum has no eigenvectors)
     kept: np.ndarray | None = None  # the modes in the IPR range (bool per mode; None: every mode)
+    # with an IPR range, the couplings of every mode before it zeroed those outside (to draw them faded)
+    unfiltered_first: dict[str, np.ndarray] | None = None
+    unfiltered_second: dict[str, np.ndarray] | None = None
 
     def kept_iprs(self) -> tuple[np.ndarray, np.ndarray] | None:
         """(energies, IPR) of the modes kept, or None without the IPR."""
@@ -778,7 +781,8 @@ class ProductionSession:
                 tmp.unlink(missing_ok=True)
         mask = pair_kept(kept)
         return replace(c, first={k: np.where(kept, v, 0.0) for k, v in c.first.items()},
-                       second={k: np.where(mask, v, 0.0) for k, v in c.second.items()}, coupling_path=path, kept=kept)
+                       second={k: np.where(mask, v, 0.0) for k, v in c.second.items()}, coupling_path=path, kept=kept,
+                       unfiltered_first=c.first, unfiltered_second=c.second)
 
     def _all_mode_couplings(self, settings: Settings) -> Couplings:
         folder = self._folder("couplings", settings.coupling_key())
@@ -824,12 +828,19 @@ class ProductionSession:
     def compute_spectral(self, settings: Settings) -> dict:
         """One-phonon J1(w) = sum_i |V_i|^2 g(w - w_i) per channel (MHz^2/meV) and the two-phonon density along
         its diagonal, J2(w, w), of the pair weights the two-phonon rate integrates (MHz^2/meV^2). ``ipr``: the IPR
-        on J1's grid with J1's smearing (:func:`smeared_ipr`), or None when the spectrum has no IPR."""
+        on J1's grid with J1's smearing (:func:`smeared_ipr`) of every mode, the IPR range's or not, or None when
+        the spectrum has no IPR; ``kept``: with an IPR range, the share of the modes near each energy that it keeps
+        (the same smearing, on the same grid; NaN far from any mode), else None; ``kept_modes``: the energies of
+        the modes it keeps (meV), else None."""
         c = self.get("couplings", settings)
         sigma = float(settings.sigma)
         res1 = min(0.1, sigma / 10)
-        kept = c.kept_iprs()
-        out = {"one": {}, "two": {}, "ipr": smeared_ipr(*kept, res1, sigma) if kept is not None and len(kept[0]) else None}
+        has_ipr = c.iprs is not None and len(c.iprs) > 0
+        ipr = smeared_ipr(c.frequencies, c.iprs, res1, sigma) if has_ipr else None
+        kept = (smeared_ipr(c.frequencies, c.kept.astype(float), res1, sigma)[1]
+                if has_ipr and c.kept is not None else None)
+        kept_modes = c.frequencies[c.kept] if has_ipr and c.kept is not None else None
+        out = {"one": {}, "two": {}, "ipr": ipr, "kept": kept, "kept_modes": kept_modes}
         for channel in CHANNELS:
             omega, density = MathUtils.smear_data(c.frequencies, c.first[channel] ** 2, res1, sigma)
             out["one"][channel] = (np.asarray(omega), np.asarray(density))

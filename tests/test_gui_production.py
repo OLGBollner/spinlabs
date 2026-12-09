@@ -153,11 +153,47 @@ def test_an_ipr_range_filters_the_couplings_spectra_and_rates(session):
     omega, j1 = spectra["one"]["d1"]
     trapezoid = getattr(np, "trapezoid", None) or np.trapz
     assert trapezoid(j1, omega) == pytest.approx(np.sum(f.first["d1"] ** 2), rel=1e-3)  # only the kept modes
-    assert np.nanmax(spectra["ipr"][1]) == pytest.approx(0.5)  # the smeared IPR of the kept modes only
-    # a range nothing is in: no couplings, and no IPR strip
+    # the IPR strip keeps every mode (the range only marks them): the same smeared IPR as without a range
+    every = session.get("spectral", SETTINGS)
+    assert np.array_equal(spectra["ipr"][1], every["ipr"][1], equal_nan=True) and every["kept"] is None
+    share = spectra["kept"]  # the share of the nearby modes kept, on the same grid
+    assert share.shape == spectra["ipr"][1].shape and np.nanmin(share) >= 0.0 and np.nanmax(share) <= 1.0
+    at = lambda energy: share[np.argmin(np.abs(omega - energy))]  # noqa: E731
+    assert c.frequencies == pytest.approx([10.0, 30.0, 30.0, 40.0])  # the fixture's modes, kept: yes, no, yes, no
+    assert at(10.0) == pytest.approx(1.0, abs=1e-6)  # a lone kept mode
+    assert at(30.0) == pytest.approx(0.5, abs=0.05)  # one of the two there kept (40 meV, not kept, a little)
+    assert at(45.0) < 0.05  # past the 40 meV mode, which is not kept
+    # a range nothing is in: no couplings, the strip still there, nothing marked kept
     empty = session.get("couplings", replace(SETTINGS, ipr_max=0.01))
     assert not empty.kept.any() and all(not v.any() for v in empty.first.values())
-    assert session.get("spectral", replace(SETTINGS, ipr_max=0.01))["ipr"] is None
+    none_kept = session.get("spectral", replace(SETTINGS, ipr_max=0.01))
+    assert none_kept["ipr"] is not None and np.nanmax(none_kept["kept"]) == 0.0
+    # the strips: every mode drawn, the ones outside the range faded, the kept ones marked in a lane below
+    fig = pplots.build_coupling_figure([("A", "#1f77b4", f)], ["d1"])
+    strip = fig.axes[2]
+    faded, inside, lane = strip.collections
+    assert len(faded.get_segments()) == (~kept).sum() and faded.get_alpha() == pplots.FADED_ALPHA
+    assert len(inside.get_segments()) == kept.sum() and inside.get_alpha() is None
+    assert sorted(seg[0, 0] for seg in lane.get_segments()) == sorted(c.frequencies[kept])
+    assert all(seg[1, 1] < pplots.KEPT_LANE <= seg2[0, 1] for seg in lane.get_segments()
+               for seg2 in inside.get_segments())  # the lane below the ticks
+    assert "IPR range" in strip.get_title(loc="left")
+    # the couplings: the modes outside the range still drawn, faded, behind the kept ones; the scale as without it
+    panel = fig.axes[0]
+    out_lines, kept_lines = panel.collections
+    assert out_lines.get_alpha() == pplots.OUTSIDE_ALPHA and out_lines.get_zorder() < kept_lines.get_zorder()
+    out_x = sorted(seg[0, 0] for seg in out_lines.get_segments())
+    assert out_x == pytest.approx(sorted(c.frequencies[~kept & (c.first["d1"] > 0)]))
+    unfiltered = pplots.build_coupling_figure([("A", "#1f77b4", c)], ["d1"]).axes[0]
+    assert panel.get_ylim() == pytest.approx(unfiltered.get_ylim())
+    # the spectral strip: band, fade, and a dark tick per kept mode at its energy
+    assert spectra["kept_modes"] == pytest.approx(c.frequencies[kept]) and every["kept_modes"] is None
+    fig = pplots.build_spectral_figure([("A", "#1f77b4", spectra)], ["d1"], SETTINGS.sigma)
+    strip = fig.axes[2]
+    assert len(strip.collections) == 3 and "IPR range" in strip.get_title(loc="left")
+    lane = strip.collections[2]
+    assert sorted(seg[0, 0] for seg in lane.get_segments()) == pytest.approx(sorted(c.frequencies[kept]))
+    assert all(seg[1, 1] < pplots.KEPT_LANE for seg in lane.get_segments())
 
 
 def test_log_range_slider_positions_and_snapping():
@@ -721,6 +757,7 @@ def test_a_result_that_arrives_while_the_figure_is_built_is_still_drawn():
         nested=SimpleNamespace(index=lambda _w: 0),
         app=SimpleNamespace(executor=None, set_busy=lambda _b: None, set_status=lambda _s: None),
         hosts=[SimpleNamespace(set_figure=drawn.append)],
+        _show_ipr_count=lambda: None,
         _needs=lambda _v: [(session, SETTINGS, "couplings", ())],
         _view_key=lambda v: (v,), _figure=figure, update_entry_tree=lambda: None,
         _report_signature=lambda: ((), (), (), (), (), ()), update_report=lambda: None,
@@ -733,3 +770,43 @@ def test_a_result_that_arrives_while_the_figure_is_built_is_still_drawn():
     assert drawn == ["figure"] and len(polls) == 1  # still polls although nothing is busy now
     tab.render_current()  # the poll: the result is ready, so the view is drawn again
     assert len(drawn) == 2 and len(polls) == 1  # and then it stops polling
+
+
+def test_the_ipr_slider_says_how_many_modes_it_keeps():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from spinlabs.gui.comparison import ComparisonTab
+
+    iprs = np.array([0.5, 0.05, 0.02, 0.2])
+
+    class Session:
+        def __init__(self, c):
+            self.c = c
+
+        def peek(self, kind, settings):
+            assert kind == "couplings" and settings.ipr_range is None  # the IPR of every mode
+            return self.c
+
+    def entry(label, c):
+        return SimpleNamespace(package=SimpleNamespace(label=label), session=Session(c))
+
+    shown = []
+    tab = SimpleNamespace(settings=replace(SETTINGS, ipr_min=0.1), shown=shown, _ipr_shown=(None, None),
+                          ipr_count=SimpleNamespace(configure=lambda **k: shown_text.append(k["text"])))
+    shown_text = []
+    shown.append(entry("NV (64) AO", SimpleNamespace(iprs=iprs)))
+    tab._ipr_shown = (0.1, None)
+    ComparisonTab._show_ipr_count(tab)
+    assert shown_text[-1] == "2 of 4 modes kept"
+    tab._ipr_shown = (0.03, 0.3)  # a handle being dragged: the count follows it
+    ComparisonTab._show_ipr_count(tab)
+    assert shown_text[-1] == "2 of 4 modes kept"
+    tab._ipr_shown = (None, None)
+    ComparisonTab._show_ipr_count(tab)
+    assert shown_text[-1] == "4 of 4 modes kept"
+    shown.append(entry("NV (512) AO", None))  # not computed yet
+    shown.append(entry("Other", SimpleNamespace(iprs=None)))  # no eigenvectors
+    ComparisonTab._show_ipr_count(tab)
+    assert shown_text[-1].splitlines() == ["NV (64) AO: 4 of 4 modes kept", "Other: no IPR",
+                                           "Mode counts once the couplings are computed."]

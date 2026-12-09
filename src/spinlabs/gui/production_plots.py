@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.colors import LogNorm
+from matplotlib.colors import LinearSegmentedColormap, LogNorm
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import NullLocator
 from matplotlib.figure import Figure
@@ -49,6 +49,11 @@ RATE_MARKERS_PER_LINE = 12  # about this many treatment markers along a rate lin
 MAP_DYNAMIC_RANGE = 1e-6
 IPR_CMAP = "magma_r"  # light: delocalized (IPR ~ 1/N), dark: localized
 IPR_ROW_HEIGHT = 0.07  # height of one entry's IPR row, relative to a panel
+# with an IPR range: the modes outside it faded, a bar in a lane at the bottom of each row where it keeps them
+KEPT_LANE = 0.22  # the lane's share of a row
+KEPT_COLOR = "#1a1a1a"
+FADED_ALPHA = 0.15  # a mode outside the range (per mode)
+FADE = LinearSegmentedColormap.from_list("ipr_fade", [(1, 1, 1, 0.82), (1, 1, 1, 0.0)])  # kept share 0 -> 1
 
 
 def entry_color(index: int) -> str:
@@ -86,14 +91,18 @@ def _layout(n: int, figsize, *, rows: int = 1, strip: float = 0.0, dpi: int = 10
 
 
 def _ipr_series(entries):
-    """(colour, energies, IPR) of each entry that has the IPR, once per entry: the pair treatments of an entry
-    share its phonons. ``entries``: (label, colour, energies, IPR or None)."""
+    """(colour, energies, IPR, kept, kept mode energies) of each entry that has the IPR, once per entry: the pair
+    treatments of an entry share its phonons. ``entries``: (label, colour, energies, IPR or None, kept or None,
+    kept mode energies or None); kept: what the IPR range keeps (per mode: bool; smeared: the kept share), None
+    without a range."""
     out, seen = [], set()
-    for label, color, energies, iprs in entries:
+    for label, color, energies, iprs, kept, kept_modes in entries:
         if iprs is None or (label, color) in seen:
             continue
         seen.add((label, color))
-        out.append((color, np.asarray(energies, float), np.asarray(iprs, float)))
+        out.append((color, np.asarray(energies, float), np.asarray(iprs, float),
+                    None if kept is None else np.asarray(kept),
+                    None if kept_modes is None else np.asarray(kept_modes, float)))
     return out
 
 
@@ -104,31 +113,56 @@ def _ipr_strip_height(series) -> float:
 def _ipr_strips(fig: Figure, axes, series, *, smeared: bool = False) -> None:
     """The IPR strip below each column (``axes``: the strip row): one row per entry (in entry order, marked at
     the left in its colour) coloured by the IPR on one log scale for every entry, so the cells compare. Per mode
-    (``series``: mode energies, IPR), each mode a tick at its energy, the most localized drawn last so they show
-    where modes crowd; ``smeared`` (``series``: energy grid, smeared IPR, NaN left blank), a continuous band."""
-    values = np.concatenate([ipr[np.isfinite(ipr) & (ipr > 0)] for *_, ipr in series])
+    (``series``: mode energies, IPR, kept), each mode a tick at its energy, the most localized drawn last so they
+    show where modes crowd; ``smeared`` (``series``: energy grid, smeared IPR, kept share; NaN left blank), a
+    continuous band. Every mode is drawn whatever the IPR range; with one (kept not None) the modes outside it are
+    faded and a dark tick per kept mode (at its energy) in a lane at the bottom of the row marks the ones it
+    keeps."""
+    values = np.concatenate([ipr[np.isfinite(ipr) & (ipr > 0)] for _c, _e, ipr, _k, _m in series])
     norm = LogNorm(vmin=float(values.min()), vmax=float(values.max())) if values.size else None
     mappable = None
     n = len(series)
+    filtered = any(kept is not None for _c, _e, _i, kept, _m in series)
     for ax in axes:
-        for k, (color, energies, ipr) in enumerate(series):
+        for k, (color, energies, ipr, kept, kept_modes) in enumerate(series):
             row = n - 1 - k  # the first entry on top
+            base = row + (KEPT_LANE if kept is not None else 0.0)  # the IPR above the lane
+            lane_top = row + 0.8 * KEPT_LANE
             if smeared:
                 band = np.ma.masked_invalid(np.clip(ipr, norm.vmin, None) if norm else ipr)[None, :]
                 mid = 0.5 * (energies[1:] + energies[:-1])  # cell edges: halfway between grid points
                 edges = np.concatenate([[2 * energies[0] - mid[0]], mid, [2 * energies[-1] - mid[-1]]])
-                mappable = ax.pcolormesh(edges, [row, row + 1], band, cmap=IPR_CMAP, norm=norm, shading="flat",
+                mappable = ax.pcolormesh(edges, [base, row + 1], band, cmap=IPR_CMAP, norm=norm, shading="flat",
                                          rasterized=True)
+                if kept is not None:
+                    share = np.asarray(kept, float)
+                    ax.pcolormesh(edges, [base, row + 1], np.ma.masked_invalid(share)[None, :], cmap=FADE,
+                                  vmin=0.0, vmax=1.0, shading="flat", rasterized=True)
+                    if kept_modes is not None and kept_modes.size:
+                        ax.vlines(kept_modes, row, lane_top, lw=1.0, color=KEPT_COLOR)
             else:
                 order = np.argsort(ipr)
-                mappable = ax.vlines(energies[order], row, row + 1, lw=1.0, cmap=IPR_CMAP, norm=norm)
-                mappable.set_array(np.clip(ipr[order], norm.vmin, None) if norm else ipr[order])
+                keep = np.ones(len(ipr), bool) if kept is None else np.asarray(kept, bool)
+                if not keep.all():
+                    out = order[~keep[order]]
+                    faded = ax.vlines(energies[out], base, row + 1, lw=1.0, cmap=IPR_CMAP, norm=norm,
+                                      alpha=FADED_ALPHA)
+                    faded.set_array(np.clip(ipr[out], norm.vmin, None) if norm else ipr[out])
+                    mappable = faded
+                inside = order[keep[order]]
+                if inside.size:
+                    mappable = ax.vlines(energies[inside], base, row + 1, lw=1.0, cmap=IPR_CMAP, norm=norm)
+                    mappable.set_array(np.clip(ipr[inside], norm.vmin, None) if norm else ipr[inside])
+                if kept is not None and inside.size:
+                    ax.vlines(energies[inside], row, lane_top, lw=1.0, color=KEPT_COLOR)
             ax.add_patch(Rectangle((-0.025, row / n), 0.015, 1 / n, transform=ax.transAxes, color=color,
                                    clip_on=False))
         ax.set_ylim(0, n)
         ax.set_yticks([])
         ax.set_xlabel(r"$\hbar\omega$ (meV)")
     axes[0].set_ylabel("IPR", fontsize=8, labelpad=10)
+    if filtered:
+        axes[0].set_title("IPR range: faded outside, kept marked below", fontsize=7, loc="left")
     if mappable is not None:
         bar = fig.colorbar(mappable, ax=list(axes), pad=0.01, aspect=8 if n > 2 else 5)
         # three ticks: the bottom, the (log) middle and the top of the scale
@@ -145,17 +179,25 @@ def _legend(fig: Figure, axes) -> None:
 
 
 COUPLING_LOG_RANGE = 1e-6  # on the log scale, the lines start at most this far below a panel's largest |V|
+OUTSIDE_ALPHA = 0.18  # a mode outside the IPR range: its line faded
 
 
 def _coupling_lines(ax, series, log: bool) -> None:
     """Each mode as a vertical line from the baseline to |V| at its phonon energy, as the older coupling
-    plots (plotter.plot_vlines_sorted_by_magnitude). ``series``: (label, colour, frequencies, values).
+    plots (plotter.plot_vlines_sorted_by_magnitude). ``series``: (label, colour, frequencies, values[, outside]),
+    ``outside`` (with an IPR range) the couplings of the modes outside it (0 for the kept ones), drawn faded behind
+    and counted in the axis range, so moving the range leaves the scale where it is.
 
     The entry with the larger mean coupling goes behind, so a smaller set drawn over it stays visible;
     the legend keeps the entry order. On the log scale the lines start just below the smallest coupling
     shown (at most COUPLING_LOG_RANGE below the largest), as there is no zero to start from."""
-    shown = [(label, color, x[v > 0] if log else x, v[v > 0] if log else v) for label, color, x, v in series]
-    values = np.concatenate([v for *_, v in shown]) if shown else np.empty(0)
+    def visible(x, v):
+        return (x[v > 0], v[v > 0]) if log else (x, v)
+
+    shown = [(label, color, *visible(x, v)) for label, color, x, v, *_ in series]
+    outside = [(item[1], *visible(item[2], np.asarray(item[4], float)))
+               for item in series if len(item) > 4 and item[4] is not None]
+    values = np.concatenate([v for *_, v in shown] + [v for *_, v in outside]) if shown else np.empty(0)
     if log and values.size:
         top = float(values.max())
         base = max(float(values.min()), top * COUPLING_LOG_RANGE) / 1.5
@@ -165,8 +207,25 @@ def _coupling_lines(ax, series, log: bool) -> None:
         ax.set_ylim(0, 1.05 * float(values.max()) if values.size and values.max() > 0 else 1.0)
     behind = np.argsort([-float(np.mean(v)) if v.size else 0.0 for *_, v in shown])  # largest first
     zorder = {int(i): 2 + 0.01 * rank for rank, i in enumerate(behind)}
+    for color, x, v in outside:
+        ax.vlines(x[v > 0], base, v[v > 0], color=color, lw=1.0, alpha=OUTSIDE_ALPHA, zorder=1.5)
     for k, (label, color, x, v) in enumerate(shown):
         ax.vlines(x, base, v, color=color, lw=1.0, alpha=0.75, label=label, zorder=zorder[k])
+
+
+def _mode_couplings(c, channel: str, row: int, unfiltered: bool = False) -> np.ndarray:
+    """|V| per mode (row 0: first order) or the diagonal |V^(ll)| (row 1), of the kept modes or, ``unfiltered``,
+    of every mode."""
+    first = c.unfiltered_first if unfiltered else c.first
+    second = c.unfiltered_second if unfiltered else c.second
+    return np.abs(np.asarray(first[channel] if row == 0 else np.diag(second[channel]), float))
+
+
+def _outside_couplings(c, channel: str, row: int) -> np.ndarray | None:
+    """With an IPR range, the couplings of the modes outside it (0 for the kept ones), else None."""
+    if c.kept is None or c.unfiltered_first is None or c.unfiltered_second is None:
+        return None
+    return np.where(c.kept, 0.0, _mode_couplings(c, channel, row, unfiltered=True))
 
 
 def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, dpi: int = 100) -> Figure:
@@ -176,14 +235,13 @@ def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, 
     channels = [c for c in channels if c in CHANNEL_LABELS]
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
-    ipr = _ipr_series([(label, color, *(c.kept_iprs() or (None, None))) for label, color, c in entries])  # the IPR range's modes
+    ipr = _ipr_series([(label, color, c.frequencies, c.iprs, c.kept, None) for label, color, c in entries])
     fig, axes = _layout(len(channels), figsize, rows=2, strip=_ipr_strip_height(ipr), dpi=dpi)
     for col, channel in enumerate(channels):
         for row, ylabel in enumerate((r"$|V|$ (MHz)", r"$|V^{(ll)}|$ (MHz)")):
             ax = axes[row, col]
-            series = [(label, color, np.asarray(c.frequencies, float),
-                       np.abs(np.asarray(c.first[channel] if row == 0 else np.diag(c.second[channel]), float)))
-                      for label, color, c in entries]
+            series = [(label, color, np.asarray(c.frequencies, float), _mode_couplings(c, channel, row),
+                       _outside_couplings(c, channel, row)) for label, color, c in entries]
             if log:
                 ax.set_yscale("log")
             _coupling_lines(ax, series, log)
@@ -210,7 +268,8 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
     # the entries' own labels: a pair treatment's series shares the entry's phonons (one IPR row)
-    ipr = _ipr_series([(item[0], item[1], *(item[2].get("ipr") or (None, None))) for item in entries])
+    ipr = _ipr_series([(item[0], item[1], *(item[2].get("ipr") or (None, None)), item[2].get("kept"),
+                        item[2].get("kept_modes")) for item in entries])
     fig, axes = _layout(len(channels), figsize, rows=2, strip=_ipr_strip_height(ipr), dpi=dpi)
     for col, channel in enumerate(channels):
         for row, (kind, ylabel) in enumerate((("one", r"$J^{(1)}$ (MHz$^2$/meV)"),
