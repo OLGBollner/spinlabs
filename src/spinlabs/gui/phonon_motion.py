@@ -78,6 +78,11 @@ class PhononScene:
     operations: list[np.ndarray] | None = None
     mappings: list[np.ndarray] | None = None
     mapping_error: float = 0.0  # Angstrom: the largest distance of a mapped atom from its image (0: exact)
+    # where the scene sits in its cell: the defect centre (fractional, the scene's origin) and the rotation into
+    # the defect frame (scene vector = cell vector @ rotation; the identity without a frame), for fields given on
+    # the cell's grid (WAVECAR orbitals)
+    centre_frac: np.ndarray = field(default_factory=lambda: np.full(3, 0.5))
+    rotation: np.ndarray = field(default_factory=lambda: np.eye(3))
 
     @property
     def n_atoms(self) -> int:
@@ -226,6 +231,7 @@ def scene_from_spectrum(spectrum: PhononSpectrum, *, convention: str, step: floa
                          "may have been made in another; Ex and Ey can be swapped)")
         except Exception as exc:  # noqa: BLE001 -- not C3v: the cell's axes, no operations
             notes.append(f"no defect frame ({exc}): shown in the cell's axes, without symmetry operations")
+    rotation = np.eye(3)
     if frame is not None:  # columns: the mirror normal, z x n and the C3 axis z (Cartesian): into that frame
         rotation = np.asarray(frame, float)
         positions, eig, lattice = positions @ rotation, eig @ rotation, lattice @ rotation
@@ -239,7 +245,7 @@ def scene_from_spectrum(spectrum: PhononSpectrum, *, convention: str, step: floa
         frequencies_mev=np.asarray(spectrum.frequencies_mev, float), iprs=np.asarray(spectrum.get_ipr(), float),
         symmetries=[str(s) for s in (spectrum.symmetries or [""] * n_modes)], labels=labels, lattice=lattice,
         convention=convention, step=float(step), title=title, defect_found=found, notes=notes, vacancies=vacancies,
-        vacancy_symbols=vacancy_symbols,
+        vacancy_symbols=vacancy_symbols, centre_frac=centre, rotation=rotation,
     )
     scene.bonds = find_bonds(scene.positions, symbols)
     if frame is not None:

@@ -25,7 +25,7 @@ _MESH_VS = """
 #version 330
 uniform mat4 view;
 uniform mat4 proj;
-uniform int kind;  // 0 sphere, 1 cylinder, 2 cone, 3 disc, 4 striped sphere
+uniform int kind;  // 0 sphere, 1 cylinder, 2 cone, 3 disc, 4 striped sphere, 5 surface (a mesh in place)
 in vec3 in_pos;
 in vec3 in_normal;
 in vec3 i_a;
@@ -40,7 +40,7 @@ void main() {
     vec3 world;
     vec3 normal;
     v_local = in_pos;
-    if (kind == 0 || kind == 4) {
+    if (kind == 0 || kind == 4 || kind == 5) {
         world = i_a + in_pos * i_radius;
         normal = in_normal;
     } else {
@@ -89,7 +89,7 @@ void main() {
     }
     vec3 n = normalize(v_normal);
     vec3 v = normalize(-v_view);
-    if (!gl_FrontFacing) n = -n;
+    if (kind == 5 ? dot(n, v) < 0.0 : !gl_FrontFacing) n = -n;  // a surface: lit on the side seen
     vec3 l = normalize(v + vec3(-0.35, 0.45, 0.0));  // a headlight, a little above and to the left
     float diffuse = max(dot(n, l), 0.0);
     float specular = pow(max(dot(n, normalize(l + v)), 0.0), 48.0);
@@ -131,6 +131,8 @@ void main() {
     f_color = vec4(sum.rgb / max(sum.a, 1e-5) * alpha, alpha);  // premultiplied
 }
 """
+
+SURFACE = 5  # the shader's kind of a surface mesh (Renderer.set_surface)
 
 PEEL_LAYERS = 2  # faded surfaces per pixel peeled exactly, nearest first; those behind them blended by weight
 
@@ -370,8 +372,26 @@ class Renderer:
         self._lines = None
         self._line_vao = None
         self._line_count = 0
+        self._surface_sizes: dict[str, int] = {}
 
-    def _vao(self, kind: int, rows: np.ndarray):
+    def set_surface(self, key: str, vertex_rows: np.ndarray | None) -> None:
+        """Store (or with None drop) the surface mesh ``key``: (3 m, 6) rows of position and normal, three per
+        triangle, in the scene's frame. Drawn by a batch (("surface", key), rows) of one instance row
+        (sphere_instances at the origin with radius 1: the colour and opacity)."""
+        kind = ("surface", key)
+        for store in (self._vaos, self._instances, self._meshes):
+            item = store.pop(kind, None)
+            if item is not None:
+                item.release()
+        self._surface_sizes.pop(key, None)
+        if vertex_rows is not None and len(vertex_rows):
+            self._meshes[kind] = self.ctx.buffer(np.ascontiguousarray(vertex_rows, "f4").tobytes())
+            self._surface_sizes[key] = len(vertex_rows)
+
+    def surfaces(self) -> set[str]:
+        return set(self._surface_sizes)
+
+    def _vao(self, kind, rows: np.ndarray):
         """The kind's vertex array with ``rows`` written to its instance buffer (grown as needed)."""
         data = np.ascontiguousarray(rows, "f4").tobytes()
         buffer = self._instances.get(kind)
@@ -387,10 +407,15 @@ class Renderer:
         buffer.write(data)
         return self._vaos[kind]
 
-    def _render(self, kind: int, rows: np.ndarray) -> None:
+    def _render(self, kind, rows: np.ndarray) -> None:
         import moderngl
 
-        two_sided = kind in (3, 4)  # a plane: both of its sides; a striped sphere: its far stripes in the gaps
+        surface = isinstance(kind, tuple)
+        if surface and kind not in self._meshes:
+            return
+        self.mesh_prog["kind"].value = SURFACE if surface else kind
+        # a plane: both of its sides; a striped sphere: its far stripes in the gaps; a surface: open at the cell edge
+        two_sided = surface or kind in (3, 4)
         if two_sided:
             self.ctx.disable(moderngl.CULL_FACE)
         self._vao(kind, rows).render(instances=len(rows))
@@ -440,7 +465,6 @@ class Renderer:
 
         def render_faded():
             for kind, rows in faded:
-                prog["kind"].value = kind
                 self._render(kind, rows)
 
         def under(quad):  # into the image so far, behind it: what is in front covers it by its opacity
@@ -456,7 +480,6 @@ class Renderer:
         ctx.enable(moderngl.DEPTH_TEST)
         peel["opaque_fbo"].clear(depth=1.0)
         for kind, rows in solid:
-            prog["kind"].value = kind
             self._render(kind, rows)
         peel["opaque"].use(1)
         peel["accum_fbo"].clear(0.0, 0.0, 0.0, 0.0)
@@ -509,7 +532,8 @@ class Renderer:
     def draw(self, camera: Camera, size: tuple[int, int], depth: float, batches, *, lines: bool = True) -> None:
         """``batches``: [(kind, rows)] with kind 0 sphere, 1 cylinder, 2 cone, 3 disc (from its centre a along the
         normal towards b; seen from both sides), 4 striped sphere (sphere_instances; stripes across its z, the
-        gaps not drawn) and rows from *_instances; each split into its opaque rows and its
+        gaps not drawn), ("surface", key) a mesh of set_surface (one row: its colour and opacity), and rows from
+        *_instances; each split into its opaque rows and its
         faded ones (depth peeled over the opaque scene)."""
         import moderngl
 
@@ -531,7 +555,6 @@ class Renderer:
             rows = rows[rows[:, 10] >= HIDDEN]
             solid = rows[rows[:, 10] >= OPAQUE]
             if len(solid):
-                self.mesh_prog["kind"].value = kind
                 self._render(kind, solid)
                 opaque.append((kind, solid))
             soft = rows[rows[:, 10] < OPAQUE]

@@ -235,3 +235,75 @@ def test_a_missing_eigenval_fails_the_cli(tmp_path, capsys):
     (run / "EIGENVAL").unlink()
     assert main(["align", str(run)]) == 1
     assert "WAVECAR alignment failed" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------------- orbitals
+
+
+def test_gvectors_are_the_encut_sphere_in_vasp_order():
+    from spinlabs.vasp.wavecar import GAM, gvectors
+
+    g = gvectors(LATTICE, ENCUT, np.zeros(3))
+    assert len(g) == NPLW and np.array_equal(g[0], [0, 0, 0])
+    assert len({tuple(x) for x in g}) == NPLW
+    # G_z outermost, G_x innermost, each in FFT order 0, 1, ..., -1: the second G is (1, 0, 0)
+    assert np.array_equal(g[1], [1, 0, 0])
+    assert g[:, 2].tolist() == sorted(g[:, 2].tolist(), key=lambda z: (z < 0, z))
+    half = gvectors(LATTICE, ENCUT, np.zeros(3), GAM)
+    assert len(half) == (NPLW + 1) // 2 and np.array_equal(half[0], [0, 0, 0])
+    full = {tuple(x) for x in half} | {tuple(-x) for x in half}
+    assert full == {tuple(x) for x in g}  # one G of each +-G pair, the half with G_x >= 0
+    assert half[:, 0].min() == 0
+
+
+def test_a_plane_wave_orbital_on_the_grid(tmp_path):
+    from spinlabs.vasp.wavecar import gvectors, orbital_grid, read_band_table, real_orbital
+
+    g = gvectors(LATTICE, ENCUT, np.zeros(3))
+    one = int(np.flatnonzero((g == [1, 0, 0]).all(axis=1))[0])
+    up = np.zeros((NB, NPLW), complex)
+    up[0, one] = 2.0 * np.exp(0.3j)
+    _wavecar(tmp_path / "WAVECAR", up, up)
+    table = read_band_table(tmp_path / "WAVECAR")
+    assert table.storage == "std" and table.eigenvalues.shape == (2, 1, NB) and np.allclose(table.lattice, LATTICE)
+    assert np.allclose(table.occupations, 1.0) and np.allclose(table.eigenvalues[0, 0], np.arange(NB))
+    centre = np.array([0.25, 0.1, 0.0])
+    psi = orbital_grid(tmp_path / "WAVECAR", 0, 1, centre=centre, spacing=0.1, table=table)
+    n = np.array(psi.shape)
+    assert np.all(n >= 15)  # about 0.1 A apart over 1.5 A
+    u = (np.arange(n[0]) - n[0] // 2) / n[0]
+    volume = abs(np.linalg.det(LATTICE))
+    # exp(2 pi i x) at x = centre + u, the coefficient's phase kept, normalised over the cell
+    expected = np.exp(0.3j + 2j * np.pi * (centre[0] + u)) / np.sqrt(volume)
+    assert np.allclose(psi[:, 0, 0], expected, atol=1e-5)
+    assert np.allclose(np.abs(psi), 1 / np.sqrt(volume), atol=1e-5)
+    real, imag = real_orbital(psi)
+    assert imag == pytest.approx(0.5, abs=1e-6)  # a running wave: half of it left out by any phase
+
+
+def test_a_gamma_only_orbital_is_real(tmp_path):
+    from spinlabs.vasp.wavecar import GAM, gvectors, orbital_grid, real_orbital
+
+    full = sphere_count(LATTICE, ENCUT, np.zeros(3))
+    half = gvectors(LATTICE, ENCUT, np.zeros(3), GAM)
+    assert len(half) == (full + 1) // 2
+    one = int(np.flatnonzero((half == [0, 1, 0]).all(axis=1))[0])
+    up = np.zeros((NB, len(half)), complex)
+    up[1, 0], up[1, one] = 0.5, 1.0  # 0.5 + exp(2 pi i y) + exp(-2 pi i y) = 0.5 + 2 cos(2 pi y)
+    _wavecar(tmp_path / "WAVECAR", up, up, nplw=len(half))
+    psi = orbital_grid(tmp_path / "WAVECAR", 1, 2, spacing=0.1)
+    assert np.allclose(psi.imag, 0)
+    n = psi.shape[1]
+    y = (np.arange(n) - n // 2) / n
+    profile = psi[0, :, 0].real
+    assert np.allclose(profile / profile[n // 2], (0.5 + 2 * np.cos(2 * np.pi * y)) / 2.5, atol=1e-6)
+    assert real_orbital(psi)[1] == pytest.approx(0.0)
+
+
+def test_real_orbital_takes_out_the_global_phase():
+    from spinlabs.vasp.wavecar import real_orbital
+
+    psi = np.array([1.0, -2.0, 0.5]) * np.exp(1.1j)
+    real, imag = real_orbital(psi)
+    assert imag == pytest.approx(0.0, abs=1e-12)
+    assert np.allclose(np.abs(real), [1.0, 2.0, 0.5]) and real[0] * real[1] < 0

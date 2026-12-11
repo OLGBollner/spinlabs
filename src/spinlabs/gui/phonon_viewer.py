@@ -19,6 +19,18 @@ from tkinter import ttk
 
 import numpy as np
 
+from spinlabs.gui.orbitals import (
+    DEFAULT_OPACITY,
+    DEFAULT_SHARE,
+    GAP_WINDOW,
+    LOBE_COLORS,
+    SPIN_NAMES,
+    check_cell,
+    isosurfaces,
+    listed_bands,
+    lobe_colors,
+    orbital_field,
+)
 from spinlabs.gui.tooltips import HelpBadge
 from spinlabs.gui.phonon_motion import (
     ATOM_SCALE,
@@ -49,6 +61,9 @@ CHANNEL_NAMES = {"d0": "Δ0", "d1": "Δ1", "d2": "Δ2"}
 CHANNEL_COLORS = {"d0": "#7f7f7f", "d1": "#2ca02c", "d2": "#d62728"}
 STICK_TEXT = {"J1": "|V|²", "J2": "diagonal |V₂(l,l)|²"}  # the sticks under each spectral function
 SPECTRAL_POLL_MS = 500
+ORBITAL_POLL_MS = 100
+ORBITAL_DEBOUNCE_MS = 250  # the isosurface share slider: surfaces made again this long after it stops
+ORBITAL_CACHE = 24  # orbital grids kept (the ticked ones always)
 FRAME_MS = 16  # the animation's timer (~60 frames per second; the display's rate caps it)
 BOND_RADIUS = 0.11  # Angstrom
 VECTOR_RADIUS = 0.055
@@ -154,6 +169,22 @@ class PhononViewerTab(ttk.Frame):
         self.spectral_status = ""  # computing, failed (with why), or what is shown
         self._spectral_poll: str | None = None
         self._own_session = None  # with a phonon file of the viewer's own: a session of its own (not the app's)
+        # WAVECAR orbitals (state: the file, the ticked orbitals and how they are drawn)
+        self.wavecar: str | None = state.get("wavecar")
+        self.orbitals: list[tuple[int, int, int]] = [tuple(int(x) for x in o) for o in state.get("orbitals", [])]
+        self.orbital_share = float(state.get("orbital_share", DEFAULT_SHARE))
+        self.orbital_density = bool(state.get("orbital_density", False))
+        self.orbital_opacity = float(state.get("orbital_opacity", DEFAULT_OPACITY))
+        self.orbital_all = bool(state.get("orbital_all_bands", False))
+        self.orbital_k = int(state.get("orbital_k", 0))
+        self.band_table = None  # the WAVECAR's vasp.wavecar.BandTable once loaded
+        self.orbital_status = ""
+        self._orbital_slots: dict[tuple[int, int, int], int] = {}  # orbital -> its LOBE_COLORS slot
+        self._fields: dict[tuple[int, int, int], object] = {}  # orbital -> OrbitalField (insertion: oldest first)
+        self._surfaces: dict[tuple, list] = {}  # (orbital, share, density) -> [Surface]
+        self._uploads: dict[str, np.ndarray | None] = {}  # GL surface key -> rows to upload (None: drop)
+        self._orbital_job = 0  # the latest surface computation; older ones are dropped when they finish
+        self._share_after: str | None = None
         # animation
         self.t = 0.0
         self.stopped = False  # Stop: the atoms at equilibrium until Play
@@ -377,8 +408,85 @@ class PhononViewerTab(ttk.Frame):
         self.cell_var = tk.BooleanVar(value=self.show_cell)
         ttk.Checkbutton(box, text="Cell (centred on the defect)", variable=self.cell_var,
                         command=self._show_changed).pack(anchor=tk.W, padx=6, pady=(0, 4))
+        self._build_orbitals(body)
         self._build_symmetry(body)
         self._update_labels()
+
+    def _build_orbitals(self, body) -> None:
+        tip = self.app._tip
+        box = ttk.LabelFrame(body, text="Orbitals (WAVECAR)")
+        box.pack(fill=tk.X, padx=6, pady=4)
+        row = ttk.Frame(box, style="Card.TFrame")
+        row.pack(fill=tk.X, padx=4, pady=(2, 0))
+        load = ttk.Button(row, text="Load WAVECAR…", command=self.choose_wavecar)
+        load.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        tip(load, "A WAVECAR of the same supercell as the phonons (vasp_std or vasp_gam, spin-polarised or not), e.g. "
+                  "the ground-state run's. Its orbitals are drawn at that run's structure, centred and turned like "
+                  "the atoms; they stay still while the atoms move (Stop shows the atoms at equilibrium).")
+        clear = ttk.Button(row, text="Untick all", command=self.clear_orbitals)
+        clear.pack(side=tk.LEFT, padx=(4, 0))
+        self.wavecar_label = ttk.Label(box, text="No WAVECAR loaded.", style="CardMuted.TLabel", wraplength=270)
+        self.wavecar_label.pack(anchor=tk.W, padx=6, pady=(2, 0))
+        self.kpoint_row = ttk.Frame(box, style="Card.TFrame")  # packed only with more than one k-point
+        ttk.Label(self.kpoint_row, text="k-point", style="Card.TLabel").pack(side=tk.LEFT)
+        self.kpoint_var = tk.StringVar(value="")
+        self.kpoint_box = ttk.Combobox(self.kpoint_row, textvariable=self.kpoint_var, state="readonly", width=24)
+        self.kpoint_box.pack(side=tk.LEFT, padx=(6, 0), fill=tk.X, expand=True)
+        self.kpoint_box.bind("<<ComboboxSelected>>", lambda _e: self._kpoint_changed())
+        self.orbital_tables = ttk.Frame(box, style="Card.TFrame")
+        self.orbital_tables.pack(fill=tk.X, padx=4, pady=2)
+        self.orbital_trees = []
+        self.orbital_heads = []
+        for spin in range(2):
+            column = ttk.Frame(self.orbital_tables, style="Card.TFrame")
+            column.grid(row=0, column=spin, sticky="nsew", padx=(0, 2) if spin == 0 else (2, 0))
+            head = ttk.Label(column, text=f"Spin {SPIN_NAMES[spin]}", style="Card.TLabel")
+            head.pack(anchor=tk.W)
+            tree = ttk.Treeview(column, columns=("band", "energy", "occ"), show="headings", height=10,
+                                selectmode="none")
+            for name, text, width in (("band", "Band", 40), ("energy", "E (eV)", 56), ("occ", "Occ", 32)):
+                tree.heading(name, text=text)
+                tree.column(name, width=width, anchor=tk.E, stretch=False)
+            for slot, (plus, _minus) in enumerate(LOBE_COLORS):
+                light = tuple(0.5 + 0.5 * c for c in plus)
+                tree.tag_configure(f"on{slot}", background="#%02x%02x%02x" % tuple(int(255 * c) for c in light),
+                                   foreground="#1c1c1c")  # dark on the light row in either theme
+            tree.tag_configure("empty", foreground=self.app.palette.muted)
+            tree.pack(fill=tk.X)
+            tree.bind("<Button-1>", lambda e, sp=spin: self._orbital_clicked(sp, e))
+            tip(tree, "Click a band to tick or untick its orbital (several at once, each in its own colours: the "
+                      "row's colour is its + lobe). E: the band's eigenvalue, Occ its occupation in the run.")
+            self.orbital_trees.append(tree)
+            self.orbital_heads.append(column)
+        self.orbital_tables.columnconfigure(0, weight=1)
+        self.orbital_tables.columnconfigure(1, weight=1)
+        self.orbital_all_var = tk.BooleanVar(value=self.orbital_all)
+        every = ttk.Checkbutton(box, text="List every band", variable=self.orbital_all_var,
+                                command=self._orbital_list_changed)
+        every.pack(anchor=tk.W, padx=6)
+        tip(every, f"Every band of the WAVECAR, or only those around the gap ({GAP_WINDOW} below the highest "
+                   f"occupied band of each spin and {GAP_WINDOW} above).")
+        self.orbital_density_var = tk.BooleanVar(value=self.orbital_density)
+        dens = ttk.Checkbutton(box, text="|ψ|² instead of ψ (± lobes)", variable=self.orbital_density_var,
+                               command=self._orbital_mode_changed)
+        dens.pack(anchor=tk.W, padx=6)
+        tip(dens, "ψ: the orbital's + and − lobes in two colours (a complex orbital turned by the global phase "
+                  "that makes it as real as possible). |ψ|²: one surface of the density, in the + colour.")
+        self.share_label = ttk.Label(box, text="", style="Card.TLabel")
+        self.share_label.pack(anchor=tk.W, padx=6, pady=(2, 0))
+        self.share_var = tk.DoubleVar(value=self.orbital_share)
+        share = ttk.Scale(box, from_=0.1, to=0.95, variable=self.share_var, command=lambda _v: self._share_moved())
+        share.pack(fill=tk.X, padx=6)
+        tip(share, "The isovalue, as the share of |ψ|² inside the surface (the same setting suits every orbital). "
+                   "The pseudo-orbital: the plane-wave part, without the PAW augmentation near the cores.")
+        self.opacity_label = ttk.Label(box, text="", style="Card.TLabel")
+        self.opacity_label.pack(anchor=tk.W, padx=6)
+        self.opacity_var = tk.DoubleVar(value=self.orbital_opacity)
+        ttk.Scale(box, from_=0.15, to=1.0, variable=self.opacity_var,
+                  command=lambda _v: self._opacity_moved()).pack(fill=tk.X, padx=6)
+        self.orbital_info = ttk.Label(box, text="", style="CardMuted.TLabel", wraplength=270)
+        self.orbital_info.pack(anchor=tk.W, padx=6, pady=(0, 4))
+        self._show_orbital_tables()
 
     def _build_symmetry(self, body) -> None:
         tip = self.app._tip
@@ -490,6 +598,8 @@ class PhononViewerTab(ttk.Frame):
             self.gl_help.raise_over_target()
         self._report()
         self._schedule()
+        if self.wavecar:
+            self.load_wavecar(self.wavecar, restoring=True)
 
     # -- spectral functions -----------------------------------------------------------------------------
 
@@ -759,6 +869,318 @@ class PhononViewerTab(ttk.Frame):
             table.insert("", tk.END, values=(label, *[f"{v:+.2f}" for v in values]))
         table.configure(height=max(2, min(len(self.active), 6)))
 
+    # -- orbitals ---------------------------------------------------------------------------------------
+
+    def choose_wavecar(self) -> None:
+        from tkinter import filedialog
+
+        from spinlabs.utils import resolve_path
+
+        start = Path(self.wavecar).parent if self.wavecar else resolve_path(self.path).parent
+        path = filedialog.askopenfilename(parent=self, title="WAVECAR of the same supercell",
+                                          initialdir=str(start) if start.is_dir() else None)
+        if path:
+            self.load_wavecar(path)
+
+    def load_wavecar(self, path, restoring: bool = False) -> None:
+        """Read the WAVECAR's bands (not its coefficients) in a thread and check its cell against the scene's."""
+        from spinlabs.utils import resolve_path
+        from spinlabs.vasp.wavecar import read_band_table
+
+        if self.scene is None:
+            return
+        path = str(resolve_path(path))
+        lattice, rotation = self.scene.lattice, self.scene.rotation
+        result: dict = {}
+
+        def work():
+            try:
+                table = read_band_table(path)
+                check_cell(table, lattice, rotation)
+                result["table"] = table
+            except Exception as exc:  # noqa: BLE001 -- shown under the button
+                LOGGER.warning("cannot load the WAVECAR %s: %s", path, exc)
+                result["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.wavecar_label.configure(text=f"Reading {path}…")
+
+        def poll():
+            if thread.is_alive():
+                self.after(ORBITAL_POLL_MS, poll)
+                return
+            if "error" in result:
+                self.wavecar_label.configure(text=f"Cannot use {path}:\n{result['error']}")
+                if not restoring:
+                    return
+                self.band_table = None
+            else:
+                self._wavecar_loaded(path, result["table"], restoring)
+            self._show_orbital_tables()
+            self.app._save_state()
+
+        self.after(ORBITAL_POLL_MS, poll)
+
+    def _wavecar_loaded(self, path: str, table, restoring: bool) -> None:
+        if not restoring:  # another file: its orbitals start unticked
+            for orbital in list(self.orbitals):
+                self._drop_orbital(orbital)
+            self.orbitals = []
+            self.orbital_k = 0
+        self.wavecar, self.band_table = path, table
+        self._fields.clear()
+        self._surfaces.clear()
+        h = table.header
+        self.orbitals = [o for o in self.orbitals if o[0] < h.nspin and 1 <= o[1] <= h.nb and o[2] < h.nk]
+        self.orbital_k = min(self.orbital_k, h.nk - 1)
+        self._orbital_slots = {}
+        for orbital in self.orbitals:
+            self._orbital_slots[orbital] = self._free_slot()
+        kind = "vasp_gam (real orbitals)" if table.storage == "gam" else "vasp_std"
+        self.wavecar_label.configure(text=f"{path}\n{h.nspin} spin{'s' if h.nspin > 1 else ''}, {h.nb} bands, "
+                                          f"{h.nk} k-point{'s' if h.nk > 1 else ''}, {kind}, ENCUT {table.encut:g} eV")
+        self._update_orbitals()
+
+    def _show_orbital_tables(self) -> None:
+        """Fill the spin columns (the down one only for a spin-polarised WAVECAR) and the k-point chooser."""
+        table = self.band_table
+        nspin = table.header.nspin if table is not None else 2
+        if nspin > 1:
+            self.orbital_heads[1].grid()
+        else:
+            self.orbital_heads[1].grid_remove()
+        for tree in self.orbital_trees:
+            tree.delete(*tree.get_children())
+        if table is None:
+            self.kpoint_row.pack_forget()
+            self._update_orbital_labels()
+            return
+        if table.header.nk > 1:
+            values = [f"{k + 1}: ({', '.join(f'{x:.3f}' for x in table.kpoints[k])})" for k in range(table.header.nk)]
+            self.kpoint_box.configure(values=values)
+            self.kpoint_var.set(values[self.orbital_k])
+            self.kpoint_row.pack(fill=tk.X, padx=4, pady=(2, 0), before=self.orbital_tables)
+        else:
+            self.kpoint_row.pack_forget()
+        k = self.orbital_k
+        bands = listed_bands(table, k, None if self.orbital_all else GAP_WINDOW)
+        for spin in range(nspin):
+            tree = self.orbital_trees[spin]
+            for band in bands:
+                occ = float(table.occupations[spin, k, band - 1])
+                tree.insert("", tk.END, iid=str(band), values=(band, f"{table.eigenvalues[spin, k, band - 1]:.3f}",
+                                                                f"{occ:.1f}"), tags=self._row_tags(spin, band, occ))
+        # the highest occupied band of each spin in view, with the empty ones above it
+        for spin in range(nspin):
+            occupied = [b for b in bands if table.occupations[spin, k, b - 1] > 0.5]
+            if occupied:
+                self.orbital_trees[spin].see(str(min(occupied[-1] + 3, bands[-1])))
+        self._update_orbital_labels()
+
+    def _row_tags(self, spin: int, band: int, occ: float) -> tuple[str, ...]:
+        orbital = (spin, band, self.orbital_k)
+        if orbital in self._orbital_slots:
+            return (f"on{self._orbital_slots[orbital] % len(LOBE_COLORS)}",)
+        return () if occ > 0.5 else ("empty",)
+
+    def _free_slot(self) -> int:
+        used = set(self._orbital_slots.values())
+        return next(slot for slot in range(len(LOBE_COLORS) + len(used) + 1) if slot not in used)
+
+    def _orbital_clicked(self, spin: int, event) -> str:
+        tree = self.orbital_trees[spin]
+        if tree.identify_region(event.x, event.y) == "heading":
+            return "break"
+        row = tree.identify_row(event.y)
+        if row and self.band_table is not None:
+            self.toggle_orbital((spin, int(row), self.orbital_k))
+        return "break"
+
+    def toggle_orbital(self, orbital: tuple[int, int, int]) -> None:
+        if orbital in self.orbitals:
+            self.orbitals.remove(orbital)
+            self._drop_orbital(orbital)
+        else:
+            self.orbitals.append(orbital)
+            self._orbital_slots[orbital] = self._free_slot()
+        self._refresh_row(orbital)
+        self._update_orbitals()
+        self.app._save_state()
+
+    def _refresh_row(self, orbital: tuple[int, int, int]) -> None:
+        spin, band, k = orbital
+        tree = self.orbital_trees[spin]
+        if k == self.orbital_k and tree.exists(str(band)) and self.band_table is not None:
+            occ = float(self.band_table.occupations[spin, k, band - 1])
+            tree.item(str(band), tags=self._row_tags(spin, band, occ))
+
+    def _drop_orbital(self, orbital: tuple[int, int, int]) -> None:
+        self._orbital_slots.pop(orbital, None)
+        for sign in (1, -1):
+            self._uploads[self._gl_key(orbital, sign)] = None
+        self.request_redraw()
+
+    def clear_orbitals(self) -> None:
+        for orbital in list(self.orbitals):
+            self.orbitals.remove(orbital)
+            self._drop_orbital(orbital)
+            self._refresh_row(orbital)
+        self._update_orbitals()
+        self.app._save_state()
+
+    def _kpoint_changed(self) -> None:
+        text = self.kpoint_var.get()
+        if text:
+            self.orbital_k = int(text.split(":")[0]) - 1
+            self._show_orbital_tables()
+            self.app._save_state()
+
+    def _orbital_list_changed(self) -> None:
+        self.orbital_all = bool(self.orbital_all_var.get())
+        self._show_orbital_tables()
+        self.app._save_state()
+
+    def _orbital_mode_changed(self) -> None:
+        self.orbital_density = bool(self.orbital_density_var.get())
+        self._update_orbitals()
+        self.app._save_state()
+
+    def _share_moved(self) -> None:
+        if getattr(self, "_setting", False):
+            return
+        self.orbital_share = round(float(self.share_var.get()), 2)
+        self._update_orbital_labels()
+        if self._share_after is not None:
+            self.after_cancel(self._share_after)
+
+        def later():
+            self._share_after = None
+            self._update_orbitals()
+            self.app._save_state()
+
+        self._share_after = self.after(ORBITAL_DEBOUNCE_MS, later)
+
+    def _opacity_moved(self) -> None:
+        if getattr(self, "_setting", False):
+            return
+        self.orbital_opacity = float(self.opacity_var.get())
+        self._update_orbital_labels()
+        self.request_redraw()
+
+    def _update_orbital_labels(self) -> None:
+        self.share_label.configure(text=f"Surface encloses {100 * self.orbital_share:.0f}% of |ψ|²")
+        self.opacity_label.configure(text=f"Opacity {self.orbital_opacity:.2f}")
+        bits = [self.orbital_status] if self.orbital_status else []
+        if self.band_table is not None and self.orbitals:
+            names = [f"{SPIN_NAMES[sp]} {b}" + (f" (k {k + 1})" if self.band_table.header.nk > 1 else "")
+                     for sp, b, k in self.orbitals]
+            bits.insert(0, "Ticked: " + ", ".join(names))
+            if not self.orbital_density:
+                complex_ = [f"{SPIN_NAMES[o[0]]} {o[1]} {100 * self._fields[o].imag_share:.0f}%"
+                            for o in self.orbitals if o in self._fields and self._fields[o].imag_share > 0.05]
+                if complex_:
+                    bits.append("Complex beyond a phase (share of |ψ|² the ± lobes leave out): "
+                                + ", ".join(complex_) + ". |ψ|² shows all of it.")
+        self.orbital_info.configure(text="\n".join(bits))
+
+    @staticmethod
+    def _gl_key(orbital: tuple[int, int, int], sign: int) -> str:
+        spin, band, k = orbital
+        return f"{spin}-{band}-{k}-{'p' if sign > 0 else 'm'}"
+
+    def _update_orbitals(self) -> None:
+        """Make the ticked orbitals' surfaces (share and mode as set) in a thread: grids and surfaces cached."""
+        self._orbital_job += 1
+        table, scene = self.band_table, self.scene
+        if table is None or scene is None:
+            self._update_orbital_labels()
+            return
+        share, density = self.orbital_share, self.orbital_density
+        wanted = [o for o in self.orbitals if (o, share, density) not in self._surfaces]
+        for orbital in self.orbitals:  # cached already: shown now
+            if (orbital, share, density) in self._surfaces:
+                self._queue_upload(orbital, self._surfaces[(orbital, share, density)])
+        self.request_redraw()
+        if not wanted:
+            self.orbital_status = ""
+            self._update_orbital_labels()
+            return
+        job, fields = self._orbital_job, dict(self._fields)
+        centre, lattice = scene.centre_frac, scene.lattice
+        result: dict = {"surfaces": {}, "fields": {}}
+
+        def work():
+            try:
+                for orbital in wanted:
+                    field_ = fields.get(orbital)
+                    if field_ is None:
+                        spin, band, k = orbital
+                        field_ = result["fields"][orbital] = orbital_field(table, spin, band, k, centre)
+                    result["surfaces"][orbital] = isosurfaces(field_, lattice, share, density)
+            except Exception as exc:  # noqa: BLE001 -- shown under the tables
+                LOGGER.exception("cannot draw the orbitals of %s", table.path)
+                result["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.orbital_status = f"Computing {len(wanted)} orbital{'s' if len(wanted) > 1 else ''}…"
+        self._update_orbital_labels()
+
+        def poll():
+            if thread.is_alive():
+                self.after(ORBITAL_POLL_MS, poll)
+                return
+            self._fields.update(result["fields"])
+            for orbital, surfaces in result["surfaces"].items():
+                self._surfaces[(orbital, share, density)] = surfaces
+            self._trim_caches()
+            if job != self._orbital_job:  # settings changed meanwhile: the newer job shows its own
+                return
+            self.orbital_status = f"Cannot draw: {result['error']}" if "error" in result else ""
+            for orbital, surfaces in result["surfaces"].items():
+                if orbital in self.orbitals:
+                    self._queue_upload(orbital, surfaces)
+            self._update_orbital_labels()
+            self.request_redraw()
+
+        self.after(ORBITAL_POLL_MS, poll)
+
+    def _queue_upload(self, orbital, surfaces) -> None:
+        by_sign = {s.sign: s for s in surfaces}
+        for sign in (1, -1):
+            surface = by_sign.get(sign)
+            self._uploads[self._gl_key(orbital, sign)] = surface.vertex_rows if surface is not None else None
+
+    def _trim_caches(self) -> None:
+        for key in [k for k in self._surfaces if k[0] not in self.orbitals or k[1:] != (self.orbital_share,
+                                                                                     self.orbital_density)]:
+            if len(self._surfaces) <= ORBITAL_CACHE:
+                break
+            del self._surfaces[key]
+        for orbital in [o for o in self._fields if o not in self.orbitals]:
+            if len(self._fields) <= ORBITAL_CACHE:
+                break
+            del self._fields[orbital]
+
+    def _orbital_batches(self, renderer) -> list:
+        """Upload the queued surfaces (in the GL context) and the batches of the ticked orbitals' surfaces."""
+        from spinlabs.gui.gl_scene import sphere_instances
+
+        for key, rows in self._uploads.items():
+            renderer.set_surface(key, rows)
+        self._uploads.clear()
+        drawn = renderer.surfaces()
+        batches = []
+        for orbital in self.orbitals:
+            colors = lobe_colors(self._orbital_slots.get(orbital, 0))
+            for sign, color in zip((1, -1), colors):
+                key = self._gl_key(orbital, sign)
+                if key in drawn:
+                    batches.append((("surface", key), sphere_instances(np.zeros((1, 3)), [1.0], [color],
+                                                                       [self.orbital_opacity])))
+        return batches
+
     # -- options ----------------------------------------------------------------------------------------
 
     def _convention_changed(self) -> None:
@@ -842,6 +1264,10 @@ class PhononViewerTab(ttk.Frame):
         self.symmetry_var.set(self.show_symmetry)
         self.operation_var.set(self.operation)
         self.image_var.set(self.move_by_image)
+        self.share_var.set(self.orbital_share)
+        self.opacity_var.set(self.orbital_opacity)
+        self.orbital_density_var.set(self.orbital_density)
+        self.orbital_all_var.set(self.orbital_all)
         self._setting = False
         self._update_labels()
 
@@ -1056,6 +1482,7 @@ class PhononViewerTab(ttk.Frame):
             batches.append((4, sphere_instances(
                 s.vacancies, [ATOM_SCALE * covalent_radius(e) for e in symbols], [element_color(e) for e in symbols],
                 np.full(len(symbols), VACANCY_ALPHA))))
+        batches += self._orbital_batches(renderer)
         renderer.draw(self.camera, size, self._radius, batches, lines=self.show_cell)
 
     def save_image(self, path: Path, scale: int = 2) -> None:
@@ -1141,10 +1568,13 @@ class PhononViewerTab(ttk.Frame):
             "focus_radius": self.focus_radius, "focus_falloff": self.focus_falloff, "modes": modes,
             "symmetry": self.show_symmetry, "operation": self.operation, "move_by_image": self.move_by_image,
             "spectral": self.spectral, "localization": self.localization,
+            "wavecar": self.wavecar, "orbitals": [list(o) for o in self.orbitals], "orbital_k": self.orbital_k,
+            "orbital_share": self.orbital_share, "orbital_density": self.orbital_density,
+            "orbital_opacity": self.orbital_opacity, "orbital_all_bands": self.orbital_all,
         }
 
     def destroy(self):
-        for job in (self._loop, self._spectral_poll):
+        for job in (self._loop, self._spectral_poll, self._share_after):
             if job is not None:
                 try:
                     self.after_cancel(job)

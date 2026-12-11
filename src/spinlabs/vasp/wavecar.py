@@ -235,6 +235,133 @@ def read_eigenvalues(path: str | Path, spin: int, k: int = 0) -> np.ndarray:
     return rec[4::3]
 
 
+@dataclass(frozen=True)
+class BandTable:
+    """What a WAVECAR holds, without its coefficients: the cell, the k-points and each band's eigenvalue and
+    occupation per spin and k-point (from the k-point header records)."""
+
+    path: Path
+    header: WavecarHeader
+    storage: str  # STD or GAM (wavecar_storage)
+    encut: float  # eV
+    lattice: np.ndarray  # (3, 3) rows: the direct lattice vectors (A)
+    kpoints: np.ndarray  # (nk, 3) reciprocal-lattice units
+    eigenvalues: np.ndarray  # (nspin, nk, nb) eV
+    occupations: np.ndarray  # (nspin, nk, nb)
+    efermi: float  # eV, as the file stores it
+
+
+def read_band_table(path: str | Path) -> BandTable:
+    """The cell, k-points, eigenvalues and occupations of a WAVECAR (no plane-wave coefficients are read).
+    ValueError for a WAVECAR that is neither vasp_std nor vasp_gam (:func:`wavecar_storage`)."""
+    path = Path(path)
+    header = read_header(path)
+    storage = wavecar_storage(path)
+    with open(path, "rb") as f:
+        f.seek(header.recl)
+        rec = np.fromfile(f, dtype=np.float64, count=13)
+    encut, lattice, efermi = float(rec[2]), rec[3:12].reshape(3, 3).copy(), float(rec[12])
+    kpoints = np.zeros((header.nk, 3))
+    eig = np.zeros((header.nspin, header.nk, header.nb))
+    occ = np.zeros_like(eig)
+    with open(path, "rb") as f:
+        for spin in range(header.nspin):
+            for k in range(header.nk):
+                f.seek(header.k_header_record(spin, k) * header.recl)
+                rec = np.fromfile(f, dtype=np.float64, count=4 + 3 * header.nb)
+                kpoints[k] = rec[1:4]
+                eig[spin, k], occ[spin, k] = rec[4::3], rec[6::3]
+    return BandTable(path, header, storage, encut, lattice, kpoints, eig, occ, efermi)
+
+
+def _fft_index(i: int, n: int) -> int:
+    """The signed frequency of FFT index ``i`` of 2 n + 1 (0, 1, ..., n, -n, ..., -1)."""
+    return i - 2 * n - 1 if i > n else i
+
+
+def gvectors(lattice, encut: float, kpoint, storage: str = STD) -> np.ndarray:
+    """The plane waves of one k-point in the order VASP stores their coefficients: (nplw, 3) integer G in
+    reciprocal-lattice units, with hbar^2 |k + G|^2 / 2m < ``encut``.
+
+    The loop runs over G_z (outermost), G_y, G_x (innermost), each in FFT order (0, 1, ..., n, -n, ..., -1).
+    vasp_gam (``storage`` GAM, Gamma only) keeps one G of each +-G pair: G_x >= 0, and for G_x = 0, G_y >= 0, and
+    for G_x = G_y = 0, G_z >= 0 (VASP 5.4 and later halve x), so G = 0 comes first.
+    """
+    lattice, kpoint = np.asarray(lattice, dtype=float), np.asarray(kpoint, dtype=float)
+    recip = 2 * np.pi * np.linalg.inv(lattice).T
+    gmax = np.sqrt(encut / HSQDTM)
+    nmax = (gmax * np.linalg.norm(lattice, axis=1) / (2 * np.pi) + np.abs(kpoint)).astype(int) + 1
+    gz, gy, gx = np.meshgrid(*[np.array([_fft_index(i, n) for i in range(2 * n + 1)]) for n in nmax[::-1]],
+                             indexing="ij")  # C order: x varies fastest, z slowest
+    g = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+    q = (g + kpoint) @ recip
+    keep = HSQDTM * np.einsum("ij,ij->i", q, q) < encut
+    if storage == GAM:
+        x, y, z = g[:, 0], g[:, 1], g[:, 2]
+        keep &= (x > 0) | ((x == 0) & (y > 0)) | ((x == 0) & (y == 0) & (z >= 0))
+    return g[keep]
+
+
+ORBITAL_SPACING = 0.18  # A: the default real-space grid spacing of an orbital (finer than the plane-wave basis needs)
+
+
+def _fft_shape(g: np.ndarray, lattice: np.ndarray, spacing: float) -> tuple[int, int, int]:
+    from scipy.fft import next_fast_len
+
+    span = 2 * np.abs(g).max(axis=0) + 1  # holds every stored G (and -G) without aliasing
+    want = np.ceil(np.linalg.norm(lattice, axis=1) / spacing).astype(int)
+    return tuple(int(next_fast_len(int(max(s, w)))) for s, w in zip(span, want))
+
+
+def orbital_grid(path: str | Path, spin: int, band: int, k: int = 0, *, centre=(0.0, 0.0, 0.0),
+                 spacing: float = ORBITAL_SPACING, table: BandTable | None = None) -> np.ndarray:
+    """The plane-wave part of the orbital of 1-based ``band`` in 0-based ``spin`` at ``k`` on a real-space grid
+    (complex, (n1, n2, n3)): point (i, j, l) at fractional ``centre`` + ((i, j, l) - n // 2) / n, so the grid's
+    middle is at ``centre`` and it covers one cell. Normalised to sum |psi|^2 dV = 1 over the cell (A^-3).
+
+    vasp_gam orbitals come out real (the stored half of the sphere and its complex conjugate at -G). The grid is
+    at least as fine as the plane-wave basis and about ``spacing`` (A) apart. ``table``: the file's
+    :func:`read_band_table`, to skip reading it again. Without the PAW augmentation (the pseudo-orbital).
+    """
+    table = table or read_band_table(path)
+    kpoint, lattice = table.kpoints[k], table.lattice
+    g = gvectors(lattice, table.encut, kpoint, table.storage)
+    coeffs = read_bands(path, spin, [band], k)[0].astype(np.complex128)
+    if len(coeffs) != len(g):
+        raise ValueError(f"{path}: {len(coeffs)} coefficients stored at spin {spin + 1}, k-point {k + 1}, but "
+                         f"{len(g)} plane waves in the ENCUT sphere ({table.storage} storage)")
+    shape = _fft_shape(g, lattice, spacing)
+    centre = np.asarray(centre, dtype=float)
+    coeffs = coeffs * np.exp(2j * np.pi * ((g + kpoint) @ centre))  # psi(centre + u): a shift, no interpolation
+    if table.storage == GAM:  # psi(-G) = psi(G)^*: the other half of the sphere
+        g = np.vstack([g, -g[1:]])
+        coeffs = np.concatenate([coeffs, coeffs[1:].conj()])
+    spectrum = np.zeros(shape, dtype=np.complex128)
+    spectrum[g[:, 0] % shape[0], g[:, 1] % shape[1], g[:, 2] % shape[2]] = coeffs
+    psi = np.fft.ifftn(spectrum)  # sum_G c_G exp(2 pi i G . u) / N, at u = index / n
+    psi = np.fft.fftshift(psi)  # index n // 2 at u = 0: the middle at the centre
+    if np.any(np.abs(kpoint) > 1e-8):  # the Bloch phase exp(i k . u) of the orbital itself
+        u = np.meshgrid(*[(np.arange(n) - n // 2) / n for n in shape], indexing="ij", sparse=True)
+        psi = psi * np.exp(2j * np.pi * (u[0] * kpoint[0] + u[1] * kpoint[1] + u[2] * kpoint[2]))
+    if table.storage == GAM:
+        psi = psi.real.astype(np.complex128)
+    dv = abs(np.linalg.det(lattice)) / psi.size
+    return psi / np.sqrt(np.sum(np.abs(psi) ** 2) * dv)
+
+
+def real_orbital(psi: np.ndarray) -> tuple[np.ndarray, float]:
+    """A complex orbital as a real one for its +- lobes: times the global phase that makes it as real as possible
+    (maximising sum (Re psi)^2), and the share of |psi|^2 left in the imaginary part (0 for an orbital that is
+    real up to a phase, as a non-degenerate one at Gamma is)."""
+    psi = np.asarray(psi)
+    if not np.iscomplexobj(psi):
+        return psi.astype(float), 0.0
+    theta = 0.5 * np.angle(np.sum(psi * psi))
+    turned = psi * np.exp(-1j * theta)
+    total = float(np.sum(np.abs(psi) ** 2))
+    return turned.real, float(np.sum(turned.imag ** 2) / total) if total > 0 else 0.0
+
+
 def consecutive_groups(bands) -> list[tuple[int, ...]]:
     """1-based ``bands`` split into runs of consecutive band indices."""
     groups: list[list[int]] = []
