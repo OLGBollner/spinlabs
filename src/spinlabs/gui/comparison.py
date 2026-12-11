@@ -236,6 +236,15 @@ class ComparisonTab(ttk.Frame):
         sigma.pack(anchor=tk.W, padx=6, pady=2)
         sigma.bind("<Return>", lambda _e: self.apply_settings())
         tip(sigma, "Gaussian broadening of the spectral functions and the rates (production: 3.5 meV). Enter applies.")
+        self.zero_point_var = tk.BooleanVar(value=self.settings.zero_point)
+        zero_point = ttk.Checkbutton(box, text="Spectra: couplings scaled by √(ħ/2ω)", variable=self.zero_point_var,
+                                     command=self._zero_point_toggled)
+        zero_point.pack(anchor=tk.W, padx=6, pady=1)
+        tip(zero_point, "On (production, as the rates use them): the spectral functions and the 2D map of the couplings "
+                        "per dimensionless phonon coordinate q = Q·√(2ω/ħ), V = ∂D/∂Q · √(ħ/2ω), which weighs the "
+                        "low-energy modes up by 1/√ω. Off: that zero-point amplitude taken out of every mode, ∂D/∂Q "
+                        "per normal coordinate (Å·√amu; V₂ over both modes' amplitudes). The couplings view, the "
+                        "rates and T1 are not affected.")
         ttk.Label(box, text="2D map entry", style="Card.TLabel").pack(anchor=tk.W, padx=6, pady=(4, 0))
         self.map_var = tk.StringVar(value="")
         self.map_combo = ttk.Combobox(box, textvariable=self.map_var, state="readonly")
@@ -733,7 +742,7 @@ class ComparisonTab(ttk.Frame):
                 direct=self.direct_var.get(), sigma=float(self.sigma_var.get()),
                 t_min=float(self.t_vars["min"].get()), t_max=float(self.t_vars["max"].get()),
                 t_step=float(self.t_vars["step"].get()), b_field_mt=float(self.b_var.get() or 0),
-                ipr_min=self.settings.ipr_min, ipr_max=self.settings.ipr_max,
+                ipr_min=self.settings.ipr_min, ipr_max=self.settings.ipr_max, zero_point=self.settings.zero_point,
             )
         except ValueError as exc:
             messagebox.showerror("Invalid settings", str(exc) or "σ, B and the temperatures must be numbers.")
@@ -792,6 +801,12 @@ class ComparisonTab(ttk.Frame):
         self.render_current()
         self.app._save_state()
 
+    def _zero_point_toggled(self) -> None:
+        self.settings = replace(self.settings, zero_point=bool(self.zero_point_var.get()))
+        self.invalidate()
+        self.render_current()
+        self.app._save_state()
+
     def _pairs_toggled(self) -> None:
         ticked = [name for name, var in self.pair_vars.items() if var.get()]
         if not ticked:  # at least one: the last one stays ticked
@@ -838,6 +853,7 @@ class ComparisonTab(ttk.Frame):
             var.set(name in self.pair_modes)
         self.direct_var.set(s.direct)
         self.mirror_var.set(s.mirror_projection)
+        self.zero_point_var.set(s.zero_point)
         labels = [e.package.long_label for e in self.entries]
         self.map_combo["values"] = labels
         self.map_var.set(labels[self.map_entry] if labels else "")
@@ -933,7 +949,7 @@ class ComparisonTab(ttk.Frame):
     def _view_key(self, view: int) -> tuple:
         return (view, tuple(e.package.key for e in self.shown), tuple(sorted(self.channels)),
                 self.log, tuple(sorted(self.processes)), self.t1_state, self.ratio, self.map_entry,
-                self.settings.rate_key(), tuple(self.pair_modes), self.show_experiment,
+                self.settings.rate_key(), self.settings.zero_point, tuple(self.pair_modes), self.show_experiment,
                 tuple(sorted(self.experiment_off)))
 
     def _figure(self, view: int, *, canonical: bool = False) -> Figure:
@@ -949,7 +965,8 @@ class ComparisonTab(ttk.Frame):
             data = [(e.package.long_label, e.color, c) for e, _t, c in self._fetch("couplings", variants=[(None, self.settings)])]
             return pplots.build_coupling_figure(data, channels, log=self.log, figsize=figsize)
         if view == 1:
-            return pplots.build_spectral_figure(self._drawn("spectral"), channels, self.settings.sigma, log=self.log, figsize=figsize)
+            return pplots.build_spectral_figure(self._drawn("spectral"), channels, self.settings.sigma, log=self.log,
+                                                zero_point=self.settings.zero_point, figsize=figsize)
         if view == 2:
             entry = self._map_entry()
             try:
@@ -961,7 +978,7 @@ class ComparisonTab(ttk.Frame):
                                       figsize=figsize or (8, 5))
             label = entry.package.long_label + (f", {self.settings.pairs}" if len(self.pair_modes) > 1 else "")
             return pplots.build_map_figure(label, maps, channels, self.settings.sigma,
-                                           figsize=figsize)
+                                           zero_point=self.settings.zero_point, figsize=figsize)
         if view == 3:
             processes = {name: PROCESSES[name] for name in PROCESSES if name in self.processes}
             return pplots.build_rates_figure(self._drawn("rates"), channels, processes, figsize=figsize,
@@ -1114,7 +1131,8 @@ class ComparisonTab(ttk.Frame):
                  + f"; view {VIEWS[self.nested.index('current')]}",
                  f"settings: pairs {', '.join(self.pair_modes)}, mirror projection {'on' if s.mirror_projection else 'off'}, direct "
                  f"{s.direct}, σ {s.sigma:g} meV, T {s.t_min:g}-{s.t_max:g} K step {s.t_step:g}, "
-                 f"B {s.b_field_mt:g} mT (axial)",
+                 f"B {s.b_field_mt:g} mT (axial)"
+                 + ("" if s.zero_point else "; spectra per normal coordinate (√(ħ/2ω) taken out)"),
                  "rates: Δ1 = m_s S → S−1, Δ2 = S → S−2 (equal to their reverse transitions at these "
                  "temperatures, and without a field to their −S mirrors); T1 from direct + two-phonon (production)"]
         for entry in self.shown:

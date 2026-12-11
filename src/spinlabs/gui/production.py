@@ -430,6 +430,9 @@ class Settings:
     # the modes kept by IPR (ipr_min <= IPR <= ipr_max; None: no bound): every result uses only those modes
     ipr_min: float | None = None
     ipr_max: float | None = None
+    # the spectral functions of the couplings per dimensionless phonon coordinate q = Q sqrt(2 omega / hbar) (as
+    # the rates use them: True), or with that sqrt(hbar / 2 omega) per mode taken out (dD/dQ). Spectral only
+    zero_point: bool = True
 
     def __post_init__(self):
         if self.pairs not in PAIR_TREATMENTS:
@@ -524,6 +527,37 @@ class Rates:
     def total(self, processes) -> dict[str, np.ndarray]:
         directions = next(iter(self.rates.values())).keys()
         return {d: sum(np.asarray(self.rates[p][d], dtype=float) for p in processes) for d in directions}
+
+
+def zero_point_amplitude(frequencies_mev) -> np.ndarray:
+    """sqrt(hbar / 2 omega) of each mode in Angstrom sqrt(amu): the normal-coordinate length of one unit of the
+    dimensionless phonon coordinate q = Q sqrt(2 omega / hbar) the couplings are per (PhononSpectrum.get_phonon_pert).
+    inf for omega <= 0."""
+    from scipy import constants as Cn
+
+    from spinlabs.constants import CONSTANTS
+
+    omega = np.asarray(frequencies_mev, float) * CONSTANTS["meV2rads"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q0 = np.sqrt(Cn.hbar / (2.0 * omega)) / CONSTANTS["ang_amu2SI"]
+    return np.where(omega > 0, q0, np.inf)
+
+
+def per_normal_coordinate(c: Couplings) -> Couplings:
+    """The couplings with the zero-point amplitude taken out: dD/dQ_i = V_i / sqrt(hbar / 2 omega_i) in
+    MHz / (Angstrom sqrt(amu)), and the second order over both modes' (MHz / (Angstrom^2 amu)). A mode with
+    omega <= 0 gets 0."""
+    f = 1.0 / zero_point_amplitude(c.frequencies)
+    pair = np.outer(f, f)
+
+    def first(d):
+        return None if d is None else {k: np.asarray(v, float) * f for k, v in d.items()}
+
+    def second(d):
+        return None if d is None else {k: np.asarray(v, float) * pair if np.ndim(v) == 2 else v for k, v in d.items()}
+
+    return replace(c, first=first(c.first), second=second(c.second), unfiltered_first=first(c.unfiltered_first),
+                   unfiltered_second=second(c.unfiltered_second))
 
 
 def pair_kept(kept: np.ndarray) -> np.ndarray:
@@ -743,7 +777,8 @@ class ProductionSession:
         if kind == "couplings":
             return settings.coupling_key()
         if kind in ("spectral", "spectral_map"):
-            return (*settings.coupling_key(), float(settings.sigma))
+            key = (*settings.coupling_key(), float(settings.sigma))
+            return key if settings.zero_point else (*key, "per_Q")  # scaled: the earlier cache keys
         return settings.rate_key()
 
     # -- couplings --------------------------------------------------------------------------------------
@@ -840,12 +875,15 @@ class ProductionSession:
 
     def compute_spectral(self, settings: Settings) -> dict:
         """One-phonon J1(w) = sum_i |V_i|^2 g(w - w_i) per channel (MHz^2/meV) and the two-phonon density along
-        its diagonal, J2(w, w), of the pair weights the two-phonon rate integrates (MHz^2/meV^2). ``ipr``: the IPR
+        its diagonal, J2(w, w), of the pair weights the two-phonon rate integrates (MHz^2/meV^2); with
+        ``settings.zero_point`` off, of the couplings per normal coordinate (:func:`per_normal_coordinate`). ``ipr``: the IPR
         on J1's grid with J1's smearing (:func:`smeared_ipr`) of every mode, the IPR range's or not, or None when
         the spectrum has no IPR; ``kept``: with an IPR range, the share of the modes near each energy that it keeps
         (the same smearing, on the same grid; NaN far from any mode), else None; ``kept_modes``: the energies of
         the modes it keeps (meV), else None."""
         c = self.get("couplings", settings)
+        if not settings.zero_point:
+            c = per_normal_coordinate(c)
         sigma = float(settings.sigma)
         res1 = min(0.1, sigma / 10)
         has_ipr = c.iprs is not None and len(c.iprs) > 0
@@ -866,6 +904,8 @@ class ProductionSession:
         """J2(w_x, w_y) per channel: (w grid, w grid, density) of the pairs the rate integrates: without the
         zero-gap pairs, unless the pair treatment keeps them (pipeline.zero_gap_pairs_left_out)."""
         c = self.get("couplings", settings)
+        if not settings.zero_point:
+            c = per_normal_coordinate(c)
         sigma = float(settings.sigma)
         groups, n = self._rate_groups(c, settings), len(c.frequencies)
         zero_gap = TransitionRate.symmetry_zero_gap_pairs(n, groups) if groups is not None else np.zeros((n, n), bool)

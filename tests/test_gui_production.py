@@ -23,6 +23,8 @@ from spinlabs.gui.production import (
     initial_state,
     keep_modes,
     pair_kept,
+    per_normal_coordinate,
+    zero_point_amplitude,
     smeared_ipr,
     production_packages,
     rate_direction,
@@ -78,6 +80,43 @@ def test_spectral_functions_are_what_the_rates_integrate(session):
     omega, j1 = spectra["one"]["d1"]
     trapezoid = getattr(np, "trapezoid", None) or np.trapz  # NumPy 2 renamed trapz
     assert trapezoid(j1, omega) == pytest.approx(np.sum(c.first["d1"] ** 2), rel=1e-3)  # sum |V|^2
+
+
+def test_zero_point_amplitude_and_couplings_per_normal_coordinate(session):
+    from scipy import constants as Cn
+
+    # 10 meV: sqrt(hbar / 2 omega) in Angstrom sqrt(amu)
+    omega = 10e-3 * Cn.e / Cn.hbar
+    expected = np.sqrt(Cn.hbar / (2 * omega) / Cn.physical_constants["atomic mass constant"][0]) * 1e10
+    q0 = zero_point_amplitude([10.0, 40.0, 0.0, -1.0])
+    assert q0[0] == pytest.approx(expected) and q0[1] == pytest.approx(expected / 2)  # 1/sqrt(omega)
+    assert np.all(np.isinf(q0[2:]))
+    c = session.get("couplings", SETTINGS)
+    per_q = per_normal_coordinate(c)
+    f = 1 / zero_point_amplitude(c.frequencies)
+    assert np.allclose(per_q.first["d1"], c.first["d1"] * f)
+    assert np.allclose(per_q.second["d2"], c.second["d2"] * np.outer(f, f))
+    # the spectral functions with the amplitude taken out: their own cache entries, the couplings shared
+    plain, unscaled = SETTINGS, Settings(**{**SETTINGS.to_dict(), "zero_point": False})
+    assert session._settings_key("spectral", plain) != session._settings_key("spectral", unscaled)
+    assert session._settings_key("couplings", plain) == session._settings_key("couplings", unscaled)
+    assert session._settings_key("rates", plain) == session._settings_key("rates", unscaled)
+    omega_grid, j1 = session.get("spectral", unscaled)["one"]["d1"]
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz
+    assert trapezoid(j1, omega_grid) == pytest.approx(np.sum(per_q.first["d1"] ** 2), rel=1e-3)
+    zero_gap = TransitionRate.symmetry_zero_gap_pairs(len(c.frequencies), c.deg_groups)
+    weights = TransitionRate.pair_weights(np.where(zero_gap, 0.0, per_q.second["d1"]))
+    _x, _y, density = MathUtils.get_2d_spectral_density(c.frequencies, weights, min(0.5, SETTINGS.sigma / 4),
+                                                        SETTINGS.sigma)
+    assert np.allclose(session.get("spectral_map", unscaled)["d1"][2], density)
+    # the figures name the units of what they draw
+    scaled_fig = pplots.build_spectral_figure([("A", "#1f77b4", session.get("spectral", plain))], ["d1"], plain.sigma)
+    per_q_fig = pplots.build_spectral_figure([("A", "#1f77b4", session.get("spectral", unscaled))], ["d1"],
+                                             plain.sigma, zero_point=False)
+    assert "amu" not in scaled_fig.axes[0].get_ylabel() and "amu" in per_q_fig.axes[0].get_ylabel()
+    assert "amu$^2$" in per_q_fig.axes[1].get_ylabel()
+    map_fig = pplots.build_map_figure("A", session.get("spectral_map", unscaled), ["d1"], plain.sigma, zero_point=False)
+    assert any("amu$^2$" in ax.get_ylabel() for ax in map_fig.axes)  # the colour bar
 
 
 def test_rates_and_t1_are_rate_series_and_t1_details(session):

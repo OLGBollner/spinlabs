@@ -261,9 +261,16 @@ def build_coupling_figure(entries, channels, *, log: bool = True, figsize=None, 
     return fig
 
 
-def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, figsize=None, dpi: int = 100) -> Figure:
+# the spectral functions' units: of the couplings per phonon coordinate q (zero_point) or per normal coordinate Q
+SPECTRAL_UNITS = {True: (r"MHz$^2$/meV", r"MHz$^2$/meV$^2$"),
+                  False: (r"MHz$^2$/(Å$^2$ amu meV)", r"MHz$^2$/(Å$^4$ amu$^2$ meV$^2$)")}
+
+
+def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, zero_point: bool = True,
+                          figsize=None, dpi: int = 100) -> Figure:
     """One-phonon J1(w) (top) and two-phonon J2(w, w) (bottom), one column per channel.
-    ``entries``: (label, colour, compute_spectral result[, treatment])."""
+    ``entries``: (label, colour, compute_spectral result[, treatment]); ``zero_point`` off: the results are of the
+    couplings per normal coordinate (Settings.zero_point), labelled in their units."""
     channels = [c for c in channels if c in CHANNEL_LABELS]
     if not entries or not channels:
         return message_figure("Add entries and select a channel", dpi=dpi)
@@ -272,8 +279,9 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
                         item[2].get("kept_modes")) for item in entries])
     fig, axes = _layout(len(channels), figsize, rows=2, strip=_ipr_strip_height(ipr), dpi=dpi)
     for col, channel in enumerate(channels):
-        for row, (kind, ylabel) in enumerate((("one", r"$J^{(1)}$ (MHz$^2$/meV)"),
-                                              ("two", r"$J^{(2)}(\omega,\omega)$ (MHz$^2$/meV$^2$)"))):
+        one, two = SPECTRAL_UNITS[bool(zero_point)]
+        for row, (kind, ylabel) in enumerate((("one", rf"$J^{{(1)}}$ ({one})"),
+                                              ("two", rf"$J^{{(2)}}(\omega,\omega)$ ({two})"))):
             ax = axes[row, col]
             top = 0.0
             for label, color, spec, treatment in _series(entries):
@@ -297,7 +305,8 @@ def build_spectral_figure(entries, channels, sigma: float, *, log: bool = True, 
     return fig
 
 
-def build_map_figure(label: str, maps, channels, sigma: float, *, figsize=None, dpi: int = 100) -> Figure:
+def build_map_figure(label: str, maps, channels, sigma: float, *, zero_point: bool = True, figsize=None,
+                     dpi: int = 100) -> Figure:
     """The full two-phonon density J2(w_x, w_y) of one entry, one panel per channel (log colour scale over
     MAP_DYNAMIC_RANGE). ``maps``: compute_spectral_map result."""
     channels = [c for c in channels if c in CHANNEL_LABELS]
@@ -313,7 +322,8 @@ def build_map_figure(label: str, maps, channels, sigma: float, *, figsize=None, 
             norm = LogNorm(vmin=top * MAP_DYNAMIC_RANGE, vmax=top)
             mesh = ax.pcolormesh(omega, omega_y, np.clip(density, top * MAP_DYNAMIC_RANGE, None), norm=norm,
                                  cmap="viridis", shading="auto", rasterized=True)
-            fig.colorbar(mesh, ax=ax, fraction=0.046, pad=0.03).set_label(r"MHz$^2$/meV$^2$", fontsize=8)
+            fig.colorbar(mesh, ax=ax, fraction=0.046, pad=0.03).set_label(SPECTRAL_UNITS[bool(zero_point)][1],
+                                                                            fontsize=8)
             hi = float(max(omega.max(), omega_y.max()))
             ax.plot([0, hi], [0, hi], color="white", lw=0.6, ls="--")
             ax.set_xlim(0, hi)
