@@ -83,7 +83,8 @@ def entry_scheme(package: ProductionPackage) -> str:
     return method.label if method is not None else (package.method or "other")
 
 
-_STYLE_WORDS = {"-": "solid", "--": "dashed", ":": "dotted", "-.": "dash-dot", (0, (7, 2)): "long dashes"}
+_STYLE_WORDS = {"-": "solid", "--": "dashed", ":": "dotted", "-.": "dash-dot", (0, (7, 2)): "long dashes",
+                (0, (5, 1, 1, 1, 1, 1)): "dash-dot-dot", (0, (1, 1)): "densely dotted"}
 _PLAIN_CHANNELS = {"d0": "Δ0 (V00)", "d1": "Δ1 (V0±)", "d2": "Δ2 (V±)"}
 QUOTE_T = (100.0, 300.0)
 
@@ -339,8 +340,8 @@ class ComparisonTab(ttk.Frame):
             check = ttk.Checkbutton(pairs_box, text=name, variable=var, command=self._pairs_toggled)
             check.grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 8))
             tip(check, f"{name}: {pipeline.PAIR_MODES[name]}.\nTick several to draw each, in the entry's colour: "
-                       f"line style {_STYLE_WORDS.get(pplots.PAIR_STYLES[name], 'own')}, in the Rates (line style: "
-                       f"process) marker {pplots.PAIR_MARKERS[name]}. The couplings (the same under every treatment), the 2D map "
+                       f"line style {_STYLE_WORDS.get(pplots.pair_style(name), 'own')}, in the Rates (line style: "
+                       f"process) marker {pplots.pair_marker(name)}. The couplings (the same under every treatment), the 2D map "
                        f"and the T1 ratio's reference use the first ticked. Applied at once.")
             self.pair_vars[name] = var
         ttk.Label(box, text="Direct (one-phonon) rate", style="Card.TLabel").pack(anchor=tk.W, padx=6)

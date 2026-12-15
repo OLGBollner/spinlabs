@@ -196,5 +196,6 @@ def denoised_couplings(manager, coupling: dict, noise: SecondOrderNoise | None =
         from spinlabs.zfs_manager import fill_offdiag_from_diagonal
 
         fill_offdiag_from_diagonal(labels, computed, out["V2_0_0"], out["V2_p_m"], out["V2_0_pm"],
-                                   a_x_e=getattr(manager, "fill_a_x_e", True))
+                                   a_x_e=getattr(manager, "fill_a_x_e", True),
+                                   v00_local=getattr(manager, "fill_v00_local", None))
     return out

@@ -374,8 +374,11 @@ PAIR_MODES = {
                 "(the diagonal-only Raman estimate, ~1/sigma)",
     "diagonal-sqrt": "the diagonal (i, i) runs only, every off-diagonal pair filled",
     "no_axe": "sqrt without the A x E pairs: neither their runs nor their fill",
+    "sqrt-bg": "sqrt, the fill's V_00 from the local part of the diagonal (a common background removed)",
+    "diagonal-sqrt-bg": "diagonal-sqrt with the background fill of sqrt-bg",
 }
-_PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": True}
+_PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt": True, "no_axe": True,
+              "sqrt-bg": True, "diagonal-sqrt-bg": True}
 # Pair treatments whose two-phonon rate keeps the zero-gap pairs (TransitionRate.symmetry_zero_gap_pairs). The
 # others leave them out, the supercell's continuum estimate; "diagonal" holds nothing but (i, i) pairs, every one
 # at zero gap, so leaving them out would leave no two-phonon rate: it keeps them, the diagonal-only estimate.
@@ -423,7 +426,9 @@ def build_manager(
     manager = ZFSManager(raw_data=raw_data, spectrum=spectrum, **opts)
     if calc_method:
         manager.calc_method = normalize_calc_method(calc_method)
-    if pairs in ("diagonal", "diagonal-sqrt"):  # as if only the (i, i) pairs had been run
+    if pairs in ("sqrt-bg", "diagonal-sqrt-bg"):
+        manager.fill_background = True
+    if pairs in ("diagonal", "diagonal-sqrt", "diagonal-sqrt-bg"):  # as if only the (i, i) pairs had been run
         manager.zfs_tensors_2d = {k: v for k, v in manager.zfs_tensors_2d.items() if k[0] == k[1]}
     elif pairs == "no_axe":  # the production fill, every A x E pair left out (run or filled)
         a, e = {"A1", "A2"}, {"Ex", "Ey"}

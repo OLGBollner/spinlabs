@@ -158,6 +158,11 @@ class ZFSManager:
         # Whether that fill gives the A x E pairs their mixed-type root (False: they stay zero; the
         # no_axe pair treatment, which leaves every A x E pair out).
         self.fill_a_x_e = True
+        # Whether that fill takes V_00 from the local part of the diagonal: the signed diagonal V_00 minus a
+        # background common to all modes (see _fill_background); the sqrt-bg pair treatments.
+        self.fill_background = False
+        self.fill_background_beta: float | None = None  # the background (J), set by the fill
+        self.fill_v00_local: np.ndarray | None = None  # |s_i - beta| per mode (J), set by the fill
         self.n_offdiag_filled = 0  # pairs (i < j) filled that way
         self.n_offdiag_filled_a_x_e = 0  # of which A x E pairs, filled by the mixed-type root
         self.computed_pairs: set[tuple[int, int]] | None = None  # (i, j), i <= j, set by second order
@@ -732,7 +737,7 @@ class ZFSManager:
         # zero or filled from the diagonal, and denoised_couplings refills those from the denoised diagonal.
         self.computed_pairs = computed_pairs
         if self.offdiag_from_diagonal:
-            self._offdiag_from_diagonal(computed_pairs, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd)
+            self._offdiag_from_diagonal(computed_pairs, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd, zfs_2nd_derivs)
 
         if outside_strict:
             LOGGER.debug(
@@ -969,9 +974,14 @@ class ZFSManager:
         )
 
     def _offdiag_from_diagonal(
-        self, computed: set[tuple[int, int]], V_0_0_2nd: np.ndarray, V_p_m_2nd: np.ndarray, V_0_pm_2nd: np.ndarray
+        self, computed: set[tuple[int, int]], V_0_0_2nd: np.ndarray, V_p_m_2nd: np.ndarray, V_0_pm_2nd: np.ndarray,
+        zfs_2nd_derivs: np.ndarray | None = None,
     ) -> None:
         """Approximate each second-order pair (i, j), i != j, that was not computed, from the diagonal.
+
+        With fill_background (the sqrt-bg pair treatments) the V_00 of the diagonal is replaced, wherever the fill
+        uses it, by its local part |s_i - beta| (_fill_background): a curvature common to all atoms adds beta to
+        every diagonal but nothing off it, so it does not belong in the root.
 
         From the diagonal couplings (the (i, i) runs, inherited by degenerate twins), and only for
         the types the pair's symmetry allows, by the same rules as the computed pairs in
@@ -997,14 +1007,61 @@ class ZFSManager:
         if len(labels) != n:
             LOGGER.warning(f"{self.data_label}: off-diagonal couplings from the diagonal need the modes' symmetry labels; option ignored")
             return
+        v00_local = None
+        if self.fill_background:
+            if zfs_2nd_derivs is None:
+                raise ValueError("fill_background needs the second-derivative tensors")
+            v00_local = self._fill_background(zfs_2nd_derivs, V_0_0_2nd)
         self.n_offdiag_filled, self.n_offdiag_filled_a_x_e, n_kept = fill_offdiag_from_diagonal(
-            labels, computed, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd, a_x_e=self.fill_a_x_e
+            labels, computed, V_0_0_2nd, V_p_m_2nd, V_0_pm_2nd, a_x_e=self.fill_a_x_e, v00_local=v00_local
         )
         LOGGER.info(
             f"off-diagonal couplings from the diagonal, symmetry-allowed types only: {self.n_offdiag_filled} "
             f"pairs filled ({self.n_offdiag_filled_a_x_e} A x E by sqrt(V00_aa V_ee), the rest by sqrt(V_ii V_jj)), "
             f"{n_kept} computed off-diagonal pairs kept"
         )
+
+    def _fill_background(self, zfs_2nd_derivs: np.ndarray, V_0_0_2nd: np.ndarray) -> np.ndarray:
+        """The local part |s_i - beta| of each mode's diagonal V_00 (unit of V_0_0_2nd), for the background fill.
+
+        s_i = (d2D_zz - (d2D_xx + d2D_yy) / 2) / 6, the signed diagonal V_00 (calculate_second_order_derivatives);
+        a degenerate twin without its own diagonal run takes its partner's (the A1 part is shared). beta = median
+        s_i over the delocalized half of the modes: those with the smaller weight f_i = sum |e_ia|^2 on the atoms
+        next to the vacancy (coordination below 4 within 1.2 bond lengths); every mode if none are found. A mode
+        with a diagonal V_00 but no tensor gets |V_00| - beta signed as beta (never seen: a run always has one).
+        Sets fill_background_beta and fill_v00_local.
+        """
+        n = V_0_0_2nd.shape[0]
+        T = np.asarray(zfs_2nd_derivs)[np.arange(n), np.arange(n)]
+        have = np.abs(T).sum((1, 2)) > 0
+        s = (T[:, 2, 2] - 0.5 * (T[:, 0, 0] + T[:, 1, 1])) / 6.0
+        if self.spectrum is not None:
+            for i in np.flatnonzero(~have):
+                twin = twin_of(self.spectrum.deg_groups, int(i))
+                if twin is not None and have[twin]:
+                    s[i], have[i] = s[twin], True
+        delocalized = have.copy()
+        spec = self.spectrum
+        if spec is not None and spec.eigenvectors is not None and spec.atom_frac_coords is not None:
+            from spinlabs.models import min_image_distances
+            frac = np.asarray(spec.atom_frac_coords, dtype=float)
+            cut = 1.2 * spec.bond_length()
+            coord = np.array([np.count_nonzero(min_image_distances(frac - frac[a], spec.lattice) < cut) - 1
+                              for a in range(len(frac))])
+            neighbours = np.flatnonzero(coord < 4)
+            if len(neighbours) and np.asarray(spec.eigenvectors).shape[0] == n:
+                f = (np.asarray(spec.eigenvectors, dtype=float)[:, neighbours] ** 2).sum((1, 2))
+                delocalized = have & (f < np.median(f[have]))
+        beta = float(np.median(s[delocalized])) if delocalized.any() else 0.0
+        diag = np.abs(np.diag(V_0_0_2nd))
+        local = np.where(have, np.abs(s - beta), np.abs(diag - abs(beta)))
+        self.fill_background_beta, self.fill_v00_local = beta, local
+        LOGGER.info(
+            f"background fill: beta = {beta / CONSTANTS['MHz2J']:.4g} MHz (median signed diagonal V_00 of "
+            f"{int(delocalized.sum())} delocalized modes); diagonal V_00 median {np.median(diag[have]) / CONSTANTS['MHz2J']:.4g} "
+            f"MHz, its local part {np.median(local[have]) / CONSTANTS['MHz2J']:.4g} MHz"
+        )
+        return local
 
     def process_first_order_perturbations(self, output_filename: Optional[str] = None) -> list[str]:
         if not self.zfs_tensors:
@@ -1296,14 +1353,17 @@ class ZFSManager:
 
 
 def fill_offdiag_from_diagonal(
-    labels, computed, V_0_0: np.ndarray, V_p_m: np.ndarray, V_0_pm: np.ndarray, *, a_x_e: bool = True
+    labels, computed, V_0_0: np.ndarray, V_p_m: np.ndarray, V_0_pm: np.ndarray, *, a_x_e: bool = True,
+    v00_local: np.ndarray | None = None,
 ) -> tuple[int, int, int]:
     """Fill, in place, the symmetry-allowed off-diagonal second-order couplings not in ``computed``.
 
     The rules of ZFSManager._offdiag_from_diagonal (see there), from the diagonals of V_0_0, V_p_m and
     V_0_pm in whatever unit they are in. Entries in ``computed`` ((i, j) pairs, either order) and the
-    diagonal are left alone; ``a_x_e`` False leaves the A x E pairs unfilled as well. Returns (pairs
-    filled, of them A x E, computed off-diagonal pairs kept).
+    diagonal are left alone; ``a_x_e`` False leaves the A x E pairs unfilled as well. ``v00_local`` (per mode,
+    the unit of V_0_0) replaces |diag V_0_0| wherever the fill uses it (V_00 pairs and the A side of A x E):
+    the background fill (ZFSManager._fill_background). Returns (pairs filled, of them A x E, computed
+    off-diagonal pairs kept).
     """
     n = V_0_0.shape[0]
     irrep = np.array([str(s).upper() for s in labels])
@@ -1321,9 +1381,9 @@ def fill_offdiag_from_diagonal(
     keep = np.eye(n, dtype=bool)
     for i, j in computed:
         keep[i, j] = keep[j, i] = True
-    v00_diag = np.abs(np.diag(V_0_0))  # before the loop: it fills only off-diagonal entries
+    v00_diag = np.abs(np.diag(V_0_0)) if v00_local is None else np.abs(np.asarray(v00_local, dtype=float))
     for name, V in (("V_00", V_0_0), ("V_pm", V_p_m), ("V_0pm", V_0_pm)):
-        diag = np.abs(np.diag(V))
+        diag = v00_diag if name == "V_00" else np.abs(np.diag(V))
         fill = ~keep & allowed[name]
         V[fill] = np.sqrt(np.outer(diag, diag))[fill]
         if name != "V_00":  # A x E: the A mode's V_00 with the E mode's spin-flip coupling

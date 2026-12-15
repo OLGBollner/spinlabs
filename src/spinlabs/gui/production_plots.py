@@ -43,8 +43,10 @@ def _draw_experiment(ax, points) -> None:
 
 PROCESS_STYLES = {"total": "-", "direct": "--", "two-phonon": ":", "Raman (1st order)": "-."}
 # One per second-order pair treatment (pipeline.PAIR_MODES), used when several treatments are drawn together
-PAIR_STYLES = {"sqrt": "-", "computed": "--", "diagonal": ":", "diagonal-sqrt": "-.", "no_axe": (0, (7, 2))}
-PAIR_MARKERS = {"sqrt": "o", "computed": "s", "diagonal": "^", "diagonal-sqrt": "D", "no_axe": "v"}
+PAIR_STYLES = {"sqrt": "-", "computed": "--", "diagonal": ":", "diagonal-sqrt": "-.", "no_axe": (0, (7, 2)),
+               "sqrt-bg": (0, (5, 1, 1, 1, 1, 1)), "diagonal-sqrt-bg": (0, (1, 1))}
+PAIR_MARKERS = {"sqrt": "o", "computed": "s", "diagonal": "^", "diagonal-sqrt": "D", "no_axe": "v",
+                "sqrt-bg": "P", "diagonal-sqrt-bg": "X"}
 RATE_MARKERS_PER_LINE = 12  # about this many treatment markers along a rate line
 MAP_DYNAMIC_RANGE = 1e-6
 IPR_CMAP = "magma_r"  # light: delocalized (IPR ~ 1/N), dark: localized
