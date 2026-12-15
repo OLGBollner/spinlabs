@@ -135,6 +135,59 @@ def test_rates_and_t1_are_rate_series_and_t1_details(session):
     assert rates.total(PROCESSES["total"])[rate_direction(1.0, "d1")][-1] > 0
 
 
+def test_t2_dephasing_and_thermal_shift_come_from_the_rates_and_their_disk_cache(session):
+    c = session.get("couplings", SETTINGS)
+    rates = session.get("rates", SETTINGS)
+    series = pipeline.rate_series(c.coupling_path, SETTINGS.temperatures, sigma=SETTINGS.sigma, has_second_order=True,
+                                  degenerate_groups=c.deg_groups, direct="gaussian", zero_gap_groups=c.deg_groups)
+    assert not rates.zero_gap_kept
+    for key, values in series.dephasing.items():
+        assert np.array_equal(rates.dephasing[key], values)
+        assert np.array_equal(rates.dephasing_zero_gap[key], series.dephasing_zero_gap[key])
+    from spinlabs.models import SpinPhononCouplingData
+
+    shift = pipeline.zfs_thermal_shift(SpinPhononCouplingData.load(c.coupling_path), SETTINGS.temperatures, c.deg_groups)
+    assert np.allclose(rates.d_shift_mhz, shift.shift_mhz) and shift.n_unsigned == 0
+    assert np.any(rates.d_shift_mhz != 0)
+    t2, d_shift = session.get("t2", SETTINGS, pipeline.T2_COHERENCES[0])
+    assert t2.levels == (1.0, 0.0) and d_shift is rates.d_shift_mhz
+    assert np.array_equal(t2.t2, pipeline.t2_series(series, 1.0, 0.0).t2)
+    dq, _ = session.get("t2", SETTINGS, pipeline.T2_COHERENCES[1])
+    assert dq.levels == (1.0, -1.0) and np.all(dq.dephasing == 0)
+    # back from the disk cache (a fresh session)
+    fresh = ProductionSession(session.package, cache_dir=session.cache_dir, phonon_file=session.phonon_file)
+    again = fresh.get("rates", SETTINGS)
+    assert again.dephasing.keys() == rates.dephasing.keys() and np.array_equal(again.d_shift_mhz, rates.d_shift_mhz)
+    # the zero-gap pairs kept: their own cache entry, more dephasing, the zero-gap part now inside it
+    kept = Settings(**{**SETTINGS.to_dict(), "keep_zero_gap": True})
+    assert session._settings_key("rates", kept) != session._settings_key("rates", SETTINGS)
+    assert session._settings_key("spectral", kept) != session._settings_key("spectral", SETTINGS)
+    assert session._settings_key("couplings", kept) == session._settings_key("couplings", SETTINGS)
+    with_pairs = session.get("rates", kept)
+    assert with_pairs.zero_gap_kept
+    assert np.all(with_pairs.dephasing["1_and_0"] >= rates.dephasing["1_and_0"])
+    assert np.allclose(with_pairs.dephasing_zero_gap["1_and_0"], rates.dephasing_zero_gap["1_and_0"])
+    assert Settings.from_dict(kept.to_dict()) == kept
+    fig = pplots.build_t2_figure([("A", "#1f77b4", (t2, d_shift)), ("B", "#d62728", (dq, None), "sqrt")])
+    assert len(fig.axes) == 2 and fig.axes[1].get_ylabel().startswith("D(T)")
+    assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()][:2] == ["A (+1 ↔ 0)", "B, sqrt (+1 ↔ −1)"]
+
+
+def test_t2_details_name_the_zero_gap_share_and_the_double_quantum_case(session):
+    from spinlabs.gui.comparison import _t2_details
+
+    rates = session.get("rates", SETTINGS)
+    single = session.get("t2", SETTINGS, pipeline.T2_COHERENCES[0])
+    double = session.get("t2", SETTINGS, pipeline.T2_COHERENCES[1])
+    line, shift = _t2_details(rates, single)
+    assert line.startswith("T2 of m_s 1 ↔ 0: 100 K: relaxation") and "zero-gap pairs left out: would add" in line
+    assert shift.startswith("D(T) − D(0)") and "300 K" in shift and "without a sign" not in shift
+    assert "relaxation only" in _t2_details(rates, double)[0]
+    kept = Settings(**{**SETTINGS.to_dict(), "keep_zero_gap": True})
+    assert "% of it" in _t2_details(session.get("rates", kept), session.get("t2", kept, pipeline.T2_COHERENCES[0]))[0]
+    assert len(_t2_details(rates, None)) == 1  # T2 not computed yet: D(T) alone
+
+
 def test_ipr_range_settings_and_cache_keys():
     assert Settings().ipr_range is None and Settings().coupling_key() == ("sqrt", Settings().mirror_projection)
     low_only, both = Settings(ipr_min=0.01), Settings(ipr_min=0.01, ipr_max=0.2)

@@ -41,9 +41,10 @@ from spinlabs.gui.production import (
     version_labels,
 )
 from spinlabs.experimental import EXPERIMENT_DIRNAME
+from spinlabs.pipeline import T2_COHERENCES
 from spinlabs.gui.widgets import FigureHost, LogRangeSlider, ReportData, ScrollableFrame, _fmt, _safe_name
 
-VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1")
+VIEWS = ("Couplings", "Spectral functions", "2D map", "Rates", "T1", "T2")
 _POLL_MS = 400
 _SCHEME_GROUP = "scheme:"  # iid prefix of the entry list's scheme groups (AO, UO, FD)
 _SCHEME_ORDER = ("AO", "UO", "FD")  # the order packages added together are put in
@@ -112,6 +113,7 @@ class ComparisonTab(ttk.Frame):
         self.log = True
         self.processes = {"total"}
         self.t1_state = T1_STATES[0]
+        self.t2_coherence = T2_COHERENCES[0]
         self.ratio = False
         self.map_key: str | None = None  # the package the 2D map shows (by key: removals and moves keep it)
         self.show_experiment = True
@@ -253,7 +255,7 @@ class ComparisonTab(ttk.Frame):
         self.map_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_option())
         tip(self.map_combo, "The entry whose full two-phonon spectral density the 2D map view shows.")
 
-        box = ttk.LabelFrame(body, text="Rates and T1")
+        box = ttk.LabelFrame(body, text="Rates, T1 and T2")
         box.pack(fill=tk.X, padx=6, pady=4)
         self.process_vars = {}
         for name in PROCESSES:
@@ -276,6 +278,26 @@ class ComparisonTab(ttk.Frame):
         ratio = ttk.Checkbutton(box, text="T1 relative to the top shown entry", variable=self.ratio_var,
                                 command=self._on_option)
         ratio.pack(anchor=tk.W, padx=6, pady=1)
+        ttk.Label(box, text="T2 coherence", style="Card.TLabel").pack(anchor=tk.W, padx=6, pady=(4, 0))
+        self.coherence_var = tk.StringVar(value=self.t2_coherence)
+        coherence = ttk.Combobox(box, textvariable=self.coherence_var, state="readonly", values=T2_COHERENCES)
+        coherence.pack(fill=tk.X, padx=6, pady=2)
+        coherence.bind("<<ComboboxSelected>>", lambda _e: self._on_option())
+        tip(coherence, "The coherence whose phonon-limited T2 the T2 view shows (spinlabs.pipeline.t2_series):\n"
+                       "lowest |m_s| ↔ next: 0 ↔ +1 (S = 1, the NV qubit) or +1/2 ↔ +3/2 (S = 3/2)\n"
+                       "+S ↔ −S: the double-quantum +1 ↔ −1 (S = 1), which the Δ0 coupling cannot dephase "
+                       "(it moves +m and −m alike): relaxation only\n"
+                       "1/T2 = ½(decay out of both levels, the production T1 processes) + pure dephasing (elastic "
+                       "two-phonon scattering through V₂ of Δ0). No spin bath: an upper bound on a measured T2.")
+        self.zero_gap_var = tk.BooleanVar(value=self.settings.keep_zero_gap)
+        zero_gap = ttk.Checkbutton(box, text="Keep the zero-gap pairs (T1 and T2)", variable=self.zero_gap_var,
+                                   command=self._zero_gap_toggled)
+        zero_gap.pack(anchor=tk.W, padx=6, pady=1)
+        tip(zero_gap, "Off (production): the two-phonon rates, T2's pure dephasing and the 2D map leave out the pairs "
+                      "at zero frequency gap by symmetry, (i, i) and degenerate partners; each adds a term ~ 1/σ, "
+                      "σ standing in for the phonon linewidth, which shrinks with the cell for delocalized modes. "
+                      "On: kept. The pair treatment diagonal always keeps them (it holds nothing else). The Details "
+                      "list their share of the dephasing either way.")
         ttk.Label(box, text="B (mT, axial)", style="Card.TLabel").pack(anchor=tk.W, padx=6, pady=(4, 0))
         self.b_var = tk.StringVar(value=f"{self.settings.b_field_mt:g}")
         b_field = ttk.Entry(box, textvariable=self.b_var, width=8)
@@ -577,6 +599,7 @@ class ComparisonTab(ttk.Frame):
         self.log = bool(self.log_var.get())
         self.processes = {name for name, var in self.process_vars.items() if var.get()}
         self.t1_state = self.state_var.get() or T1_STATES[0]
+        self.t2_coherence = self.coherence_var.get() or T2_COHERENCES[0]
         self.ratio = bool(self.ratio_var.get())
         chosen = self.map_combo.current()  # by position: identical labels stay distinct
         if 0 <= chosen < len(self.entries):
@@ -744,6 +767,7 @@ class ComparisonTab(ttk.Frame):
                 t_min=float(self.t_vars["min"].get()), t_max=float(self.t_vars["max"].get()),
                 t_step=float(self.t_vars["step"].get()), b_field_mt=float(self.b_var.get() or 0),
                 ipr_min=self.settings.ipr_min, ipr_max=self.settings.ipr_max, zero_point=self.settings.zero_point,
+                keep_zero_gap=self.settings.keep_zero_gap,
             )
         except ValueError as exc:
             messagebox.showerror("Invalid settings", str(exc) or "σ, B and the temperatures must be numbers.")
@@ -808,6 +832,12 @@ class ComparisonTab(ttk.Frame):
         self.render_current()
         self.app._save_state()
 
+    def _zero_gap_toggled(self) -> None:
+        self.settings = replace(self.settings, keep_zero_gap=bool(self.zero_gap_var.get()))
+        self.invalidate()
+        self.render_current()
+        self.app._save_state()
+
     def _pairs_toggled(self) -> None:
         ticked = [name for name, var in self.pair_vars.items() if var.get()]
         if not ticked:  # at least one: the last one stays ticked
@@ -855,6 +885,8 @@ class ComparisonTab(ttk.Frame):
         self.direct_var.set(s.direct)
         self.mirror_var.set(s.mirror_projection)
         self.zero_point_var.set(s.zero_point)
+        self.zero_gap_var.set(s.keep_zero_gap)
+        self.coherence_var.set(self.t2_coherence)
         labels = [e.package.long_label for e in self.entries]
         self.map_combo["values"] = labels
         self.map_var.set(labels[self.map_entry] if labels else "")
@@ -949,7 +981,7 @@ class ComparisonTab(ttk.Frame):
 
     def _view_key(self, view: int) -> tuple:
         return (view, tuple(e.package.key for e in self.shown), tuple(sorted(self.channels)),
-                self.log, tuple(sorted(self.processes)), self.t1_state, self.ratio, self.map_entry,
+                self.log, tuple(sorted(self.processes)), self.t1_state, self.t2_coherence, self.ratio, self.map_entry,
                 self.settings.rate_key(), self.settings.zero_point, tuple(self.pair_modes), self.show_experiment,
                 tuple(sorted(self.experiment_off)))
 
@@ -985,7 +1017,10 @@ class ComparisonTab(ttk.Frame):
             return pplots.build_rates_figure(self._drawn("rates"), channels, processes, figsize=figsize,
                                              mirror=bool(self.settings.b_field_mt),
                                              experiment=self._experiment_rates(channels))
-        return pplots.build_t1_figure(self._drawn("t1", self.t1_state), ratio=self.ratio, experiment=self._experiment_t1(), figsize=figsize)
+        if view == 4:
+            return pplots.build_t1_figure(self._drawn("t1", self.t1_state), ratio=self.ratio,
+                                          experiment=self._experiment_t1(), figsize=figsize)
+        return pplots.build_t2_figure(self._drawn("t2", self.t2_coherence), figsize=figsize)
 
     def _needs(self, view: int) -> list[tuple]:
         """(session, settings, kind, args) of the results a view draws."""
@@ -993,9 +1028,13 @@ class ComparisonTab(ttk.Frame):
             return []
         if view == 2:
             return [(self._map_entry().session, self.settings, "spectral_map", ())]
-        kind, args = {0: ("couplings", ()), 1: ("spectral", ()), 3: ("rates", ()), 4: ("t1", (self.t1_state,))}[view]
+        kind, args = {0: ("couplings", ()), 1: ("spectral", ()), 3: ("rates", ()), 4: ("t1", (self.t1_state,)),
+                      5: ("t2", (self.t2_coherence,))}[view]
         variants = [(None, self.settings)] if view == 0 else self._variants()  # couplings: one treatment (_figure)
-        return [(e.session, settings, kind, args) for e in self.shown for _name, settings in variants]
+        needs = [(e.session, settings, kind, args) for e in self.shown for _name, settings in variants]
+        if view == 5:  # T2 comes from the rates in the worker: fetch them too, for D(T) in the report and Details
+            needs += [(e.session, settings, "rates", ()) for e in self.shown for _name, settings in variants]
+        return needs
 
     def _map_entry(self) -> Entry:
         """The entry the 2D map draws: the chosen one, else (it is hidden) the first shown entry."""
@@ -1007,10 +1046,10 @@ class ComparisonTab(ttk.Frame):
 
     def _report_signature(self) -> tuple:
         needs = [(e.session, settings, k, a) for e in self.shown for _name, settings in self._variants()
-                 for k, a in (("couplings", ()), ("rates", ()), ("t1", (self.t1_state,)))]
+                 for k, a in (("couplings", ()), ("rates", ()), ("t1", (self.t1_state,)), ("t2", (self.t2_coherence,)))]
         return (self._signature(needs), tuple(len(self._errors(e)) for e in self.shown),
                 tuple(e.package.key for e in self.shown), self.settings.rate_key(), tuple(self.pair_modes),
-                self.t1_state)
+                self.t1_state, self.t2_coherence)
 
     def render_current(self) -> None:
         """Draw the current view when what it shows changed: new inputs, or one of its results became ready
@@ -1095,6 +1134,8 @@ class ComparisonTab(ttk.Frame):
     def report(self) -> ReportData:
         columns = [("entry", "Entry", 190), ("spin", "S", 40), ("modes", "Modes", 55), ("direct", "Direct", 70)]
         columns += [(f"t1_{t:g}", f"T1 {t:g} K (s)", 90) for t in QUOTE_T]
+        columns += [(f"t2_{t:g}", f"T2 {t:g} K (s)", 90) for t in QUOTE_T]
+        columns += [(f"dD_{t:g}", f"D({t:g} K) − D(0) (MHz)", 125) for t in QUOTE_T]
         columns += [(f"{c}_{t:g}", f"Δ{c[1]} rate {t:g} K (1/s)", 115) for c in ("d1", "d2") for t in QUOTE_T]
         # only what is already computed: the report never queues work of other views. One row per entry and
         # ticked pair treatment, keyed (package key, treatment)
@@ -1103,6 +1144,7 @@ class ComparisonTab(ttk.Frame):
             if (v := e.session.peek(kind, settings, *args)) is not None
         }
         couplings, rates, t1 = peek("couplings"), peek("rates"), peek("t1", self.t1_state)
+        t2 = peek("t2", self.t2_coherence)
         rows = []
         for entry, name in [(e, name) for e in self.shown for name, _settings in self._variants()]:
             key = (entry.package.key, name)
@@ -1122,10 +1164,17 @@ class ComparisonTab(ttk.Frame):
                 temps, values, _state = t1[key]
                 for t in QUOTE_T:
                     row[f"t1_{t:g}"] = _at(temps, values, t)
+            if key in t2:
+                series, _shift = t2[key]
+                for t in QUOTE_T:
+                    row[f"t2_{t:g}"] = _at(series.temperatures, series.t2, t)
+            if r is not None and r.d_shift_mhz is not None:
+                for t in QUOTE_T:
+                    row[f"dD_{t:g}"] = _at(r.temperatures, r.d_shift_mhz, t)
             rows.append(row)
-        return ReportData(columns, rows, self._details(couplings, rates))
+        return ReportData(columns, rows, self._details(couplings, rates, t2))
 
-    def _details(self, couplings, rates) -> str:
+    def _details(self, couplings, rates, t2=None) -> str:
         s = self.settings
         hidden = len(self.entries) - len(self.shown)
         lines = [f"{self.title}: {len(self.entries)} entries" + (f" ({hidden} hidden)" if hidden else "")
@@ -1149,6 +1198,7 @@ class ComparisonTab(ttk.Frame):
                 if r is not None:
                     lines.append(f"  {name + ': ' if name else ''}D = {r.zfs_mev * 241798.9242:.1f} MHz, S = {r.spin:g}")
                     lines.extend(f"  warning: {w}" for w in r.warnings)
+                    lines.extend(f"  {line}" for line in _t2_details(r, (t2 or {}).get((key, name))))
             if entry.session.busy():
                 lines.append("  computing…")
             lines.extend(f"  error: {e}" for e in self._errors(entry))
@@ -1175,7 +1225,8 @@ class ComparisonTab(ttk.Frame):
             "key": self.key, "title": self.title, "entries": [str(e.package.path) for e in self.entries],
             "colors": [e.color for e in self.entries], "hidden": [str(e.package.path) for e in self.entries if e.hidden],
             "settings": self.settings.to_dict(), "pair_modes": list(self.pair_modes), "channels": sorted(self.channels),
-            "log": self.log, "processes": sorted(self.processes), "t1_state": self.t1_state, "ratio": self.ratio,
+            "log": self.log, "processes": sorted(self.processes), "t1_state": self.t1_state,
+            "t2_coherence": self.t2_coherence, "ratio": self.ratio,
             "map_entry": self.map_entry, "map_key": self.map_key, "show_experiment": self.show_experiment,
             "experiment_off": sorted(self.experiment_off), "experiment_open": sorted(self.experiment_open),
             "entry_groups_closed": sorted(self.entry_groups_closed),
@@ -1190,6 +1241,8 @@ class ComparisonTab(ttk.Frame):
         self.log = bool(state.get("log", True))
         self.processes = set(state.get("processes") or self.processes) & set(PROCESSES)
         self.t1_state = state.get("t1_state") if state.get("t1_state") in T1_STATES else T1_STATES[0]
+        self.t2_coherence = (state.get("t2_coherence") if state.get("t2_coherence") in T2_COHERENCES
+                             else T2_COHERENCES[0])
         self.ratio = bool(state.get("ratio", False))
         self.map_key = state.get("map_key")  # older sessions saved an index: resolved below
         saved_index = int(state.get("map_entry") or 0)
@@ -1234,6 +1287,45 @@ class ComparisonTab(ttk.Frame):
                 host.figure = None
         self.controls.destroy()
         super().destroy()
+
+
+def _t2_details(rates, t2) -> list[str]:
+    """Details lines of T2 (when computed): its relaxation and pure dephasing at the quoted temperatures with the
+    zero-gap pairs' share, and D(T) - D(0) with its zero-point part and the modes it leaves out."""
+    lines = []
+    if t2 is not None:
+        lines.append(_t2_line(rates.spin, t2[0]))
+    if rates.d_shift_mhz is not None:
+        unsigned = f"; {rates.d_unsigned} modes without a sign left out" if rates.d_unsigned else ""
+        lines.append("D(T) − D(0) from the diagonal V₂ of Δ0 (signed from the second-derivative tensors): "
+                     + ", ".join(f"{t:g} K {_at(rates.temperatures, rates.d_shift_mhz, t)} MHz" for t in QUOTE_T)
+                     + f"; zero-point part {rates.d_zero_point_mhz:.3g} MHz (in D(0)){unsigned}")
+    return lines
+
+
+def _t2_line(spin: float, series) -> str:
+    import numpy as np
+
+    from spinlabs.spin import fz
+
+    hi, lo = series.levels
+    head = f"T2 of m_s {hi:g} ↔ {lo:g}: "
+    if fz(spin, hi) == fz(spin, lo):
+        return head + "relaxation only (the Δ0 coupling moves both levels alike: no pure dephasing); " + "; ".join(
+            f"{t:g} K {_at(series.temperatures, series.relaxation, t)}/s" for t in QUOTE_T)
+    parts = []
+    for t in QUOTE_T:
+        found = np.flatnonzero(np.isclose(series.temperatures, t))
+        if not len(found):
+            continue
+        i = found[0]
+        phi, zero_gap, relax = series.dephasing[i], series.dephasing_zero_gap[i], series.relaxation[i]
+        if series.zero_gap_kept:
+            share = f"zero-gap pairs {zero_gap / phi:.0%} of it" if phi > 0 else "none"
+        else:
+            share = f"zero-gap pairs left out: would add {zero_gap:.3g}/s"
+        parts.append(f"{t:g} K: relaxation {relax:.3g}/s, pure dephasing {phi:.3g}/s ({share})")
+    return head + "; ".join(parts)
 
 
 def _at(temps, values, t: float) -> str:

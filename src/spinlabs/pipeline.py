@@ -385,10 +385,13 @@ _PAIR_FILL = {"sqrt": True, "computed": False, "diagonal": False, "diagonal-sqrt
 _PAIR_KEEPS_ZERO_GAP = frozenset({"diagonal"})
 
 
-def zero_gap_pairs_left_out(pairs: str | None) -> bool:
-    """Whether the two-phonon rate (and its spectral function) of pair treatment ``pairs`` (PAIR_MODES, None:
-    the production one) leaves out the pairs at zero frequency gap by symmetry."""
-    return pairs not in _PAIR_KEEPS_ZERO_GAP
+def zero_gap_pairs_left_out(pairs: str | None, keep_zero_gap: bool = False) -> bool:
+    """Whether the two-phonon rates, the pure dephasing (T2) and their spectral functions of pair treatment
+    ``pairs`` (PAIR_MODES, None: the production one) leave out the pairs at zero frequency gap by symmetry.
+    ``keep_zero_gap`` keeps them for every treatment (one switch for T1 and T2: the Raman line, gap ~0.01 meV,
+    and the dephasing line, gap 0, are nearly the same integral). Kept, each (i, i) pair adds a term ~ 1/sigma
+    (sigma standing in for the phonon linewidth) that shrinks with the cell for delocalized modes."""
+    return not keep_zero_gap and pairs not in _PAIR_KEEPS_ZERO_GAP
 
 
 def build_manager(
@@ -518,6 +521,11 @@ class RateSeries:
     zfs_mev: float
     debye_C: float | None = None
     debye_C_pm: float | None = None
+    # pure dephasing rate (1/s) per coherence (coherence_key) and temperature, with the second order; and the part
+    # of it the zero-gap pairs give (kept or not: dephasing_zero_gap is what they add when left out)
+    dephasing: dict[str, np.ndarray] | None = None
+    dephasing_zero_gap: dict[str, np.ndarray] | None = None
+    zero_gap_kept: bool = False
 
     @property
     def directions(self) -> list[str]:
@@ -545,6 +553,7 @@ def rate_series(
     b_field_mt: float = 0.0,
     spectrum=None,
     res: float = 0.02,
+    zero_gap_groups=None,
 ) -> RateSeries:
     """Transition rates of a coupling file (or its couplings already loaded, a SpinPhononCouplingData) at each
     temperature, every process and direction: the one rate loop.
@@ -558,7 +567,9 @@ def rate_series(
     one-phonon rate (TransitionRate.DIRECT_MODELS); "debye" needs the ``spectrum`` the
     couplings were computed on. ``b_field_mt`` is an axial magnetic field (mT): it splits +1 and -1,
     which gives the +1 <-> -1 direct rate (C_+- with "debye") and moves every gap. ``res`` (meV) is the
-    energy grid of the 1D spectral density.
+    energy grid of the 1D spectral density. With the second order it also gives the pure dephasing of every
+    coherence (TransitionRate.pure_dephasing_rate, the same zero-gap rule) and the zero-gap pairs' part of it;
+    ``zero_gap_groups`` names the degenerate groups for that part when ``degenerate_groups`` is None (pairs kept).
     """
     two_ph_p = Path(two_phonon_file) if two_phonon_file else None
     source = coupling_path if isinstance(coupling_path, SpinPhononCouplingData) else str(coupling_path)
@@ -581,6 +592,11 @@ def rate_series(
     omega, J_0_pm, J_p_m, J_0_0 = calculator.get_spectral_density(res=res, sigma=sigma)
     if two_phonon:
         lines = calculator.get_line_spectral_density(sigma, degenerate_groups=degenerate_groups)
+        dephasing_lines = calculator.dephasing_lines(sigma, degenerate_groups=degenerate_groups,
+                                                     zero_gap_groups=zero_gap_groups)
+        coherences = calculator.coherences()
+        dephasing = {coherence_key(*c): [] for c in coherences}
+        dephasing_zero_gap = {coherence_key(*c): [] for c in coherences}
     omega_zfs = calculator.data["zfs"] / CONSTANTS["meV2J"]
 
     classes = list(transition_classes(calculator.spin))
@@ -594,6 +610,12 @@ def rate_series(
         total_rates = calculator.get_total_rates()
         if not total_rates:
             continue
+        if two_phonon:
+            for m, m_prime in coherences:
+                key = coherence_key(m, m_prime)
+                dephasing[key].append(calculator.pure_dephasing_rate(T, dephasing_lines["line"], m, m_prime))
+                dephasing_zero_gap[key].append(
+                    calculator.pure_dephasing_rate(T, dephasing_lines["zero_gap"], m, m_prime))
         for p in ALL_PROCESSES:
             for d in calculator.directions:
                 rates[p][d].append(float(calculator.transition_rate.get(p, {}).get(d, 0.0)))
@@ -606,7 +628,140 @@ def rate_series(
         spin=float(calculator.spin), zfs_mev=float(omega_zfs),
         debye_C=calculator.debye_fit.C if calculator.debye_fit is not None else None,
         debye_C_pm=calculator.debye_fit_pm.C if calculator.debye_fit_pm is not None else None,
+        dephasing={k: np.asarray(v, dtype=float) for k, v in dephasing.items()} if two_phonon else None,
+        dephasing_zero_gap=({k: np.asarray(v, dtype=float) for k, v in dephasing_zero_gap.items()}
+                            if two_phonon else None),
+        zero_gap_kept=degenerate_groups is None,
     )
+
+
+# ---------------------------------------------------------------------------------------------------- T2
+
+
+def coherence_key(m: float, m_prime: float) -> str:
+    """Key of the coherence between levels m and m' (m > m'), e.g. "1_and_0", "1.5_and_0.5"."""
+    from spinlabs.spin import m_label
+
+    hi, lo = (m, m_prime) if m > m_prime else (m_prime, m)
+    return f"{m_label(hi)}_and_{m_label(lo)}"
+
+
+T2_COHERENCES = ("lowest |m_s| <-> next", "+S <-> -S")
+
+
+def coherence_levels(spin: float, which: str) -> tuple[float, float]:
+    """The levels (m, m'), m > m', of a coherence (T2_COHERENCES): the lowest |m| level and the next one up
+    (S = 1: 0 <-> +1, S = 3/2: +1/2 <-> +3/2), or +S <-> -S (S = 1: the double-quantum +1 <-> -1)."""
+    from spinlabs.spin import spin_projections
+
+    ms = spin_projections(spin)
+    if which == T2_COHERENCES[1]:
+        return ms[0], ms[-1]
+    if which != T2_COHERENCES[0]:
+        raise ValueError(f"unknown coherence {which!r}: choose from {T2_COHERENCES}")
+    low = min(ms, key=lambda m: (abs(m), -m))  # 0, or +1/2
+    higher = [m for m in ms if abs(m) > abs(low) and m > 0]
+    if not higher:
+        raise ValueError(f"spin {spin:g} has no level above {low:g}: its only coherence is {T2_COHERENCES[1]}")
+    return min(higher, key=abs), low
+
+
+@dataclass
+class T2Series:
+    """Phonon-limited T2 of one coherence: 1/T2 = relaxation + pure dephasing (t2_series)."""
+
+    temperatures: np.ndarray
+    levels: tuple[float, float]
+    relaxation: np.ndarray  # 1/s: half the summed decay rates out of the two levels
+    dephasing: np.ndarray  # 1/s: pure dephasing (elastic two-phonon, Delta0 channel)
+    dephasing_zero_gap: np.ndarray  # 1/s: what the zero-gap pairs give (part of dephasing when kept)
+    zero_gap_kept: bool
+
+    @property
+    def t2(self) -> np.ndarray:
+        with np.errstate(divide="ignore"):
+            return 1.0 / (self.relaxation + self.dephasing)
+
+
+def t2_series(series: RateSeries, m: float, m_prime: float, processes: Sequence[str] = PRODUCTION_PROCESSES) -> T2Series:
+    """The phonon-limited T2 of the coherence between levels m and m' from rate_series' rates and dephasing.
+
+    Relaxation (Redfield, secular): (1/2) [sum_k W(m -> k) + sum_k W(m' -> k)] over the directional rates of
+    ``processes`` (default: the production ones, as T1); for S = 1 at B = 0: (3 Omega + gamma) / 2 for 0 <-> +-1,
+    Omega + gamma for +1 <-> -1. Pure dephasing: rate_series' (TransitionRate.pure_dephasing_rate). The spin bath
+    (nuclear spins, other defects) is not included: an upper bound on the measured T2, for free decay and echo alike
+    (phonon noise is too fast to refocus). ValueError without the second order (no dephasing).
+    """
+    from spinlabs.spin import m_label
+
+    if series.dephasing is None:
+        raise ValueError("T2 needs the second-order couplings (pure dephasing): this rate series has none")
+    key = coherence_key(m, m_prime)
+    directional = series.directional(processes)
+    out = np.zeros(len(series.temperatures))
+    for level in (m, m_prime):
+        prefix = f"{m_label(level)}_to_"
+        out += sum((v for d, v in directional.items() if d.startswith(prefix)), np.zeros(len(series.temperatures)))
+    hi, lo = (m, m_prime) if m > m_prime else (m_prime, m)
+    return T2Series(series.temperatures, (hi, lo), 0.5 * out, np.asarray(series.dephasing[key]),
+                    np.asarray(series.dephasing_zero_gap[key]), series.zero_gap_kept)
+
+
+@dataclass
+class ThermalShift:
+    """The phonon part of the ZFS's temperature dependence (zfs_thermal_shift)."""
+
+    temperatures: np.ndarray
+    shift_mhz: np.ndarray  # D(T) - D(0) (MHz), from the second-order Delta0 couplings
+    zero_point_mhz: float  # the T = 0 part, 3 sum_i s_i: in D(0) already
+    n_unsigned: int  # modes with a diagonal V2_00 but no tensor to take its sign from: left out
+
+
+def signed_diagonal_v00(data: SpinPhononCouplingData, deg_groups=None) -> tuple[np.ndarray, int]:
+    """The diagonal second-order Delta0 couplings with their sign (J), and how many had none.
+
+    V2_0_0 holds |s_i|, s_i = (d2D_zz - (d2D_xx + d2D_yy) / 2) / 6 the signed diagonal of the dm = 0 coupling; the
+    sign comes from the stored second-derivative tensors (zfs_2nd_derivs), the magnitude from V2_0_0 (as the rates
+    use it, after any projection or denoising). A mode without its own tensor takes the sign of a degenerate partner
+    that has one (the A1 part is shared); a mode with neither gets 0 and is counted.
+    """
+    v2 = np.asarray(data.V2_0_0, dtype=float)
+    diag = np.abs(np.diag(v2))
+    n = len(diag)
+    tensors = None if data.zfs_2nd_derivs is None else np.asarray(data.zfs_2nd_derivs, dtype=float)
+    if tensors is None or tensors.shape[:2] != (n, n):
+        return np.zeros(n), int(np.count_nonzero(diag))
+    t = tensors[np.arange(n), np.arange(n)]
+    s = t[:, 2, 2] - 0.5 * (t[:, 0, 0] + t[:, 1, 1])
+    sign = np.sign(s)
+    for group in deg_groups or ():
+        idx = [int(i) for i in group]
+        known = [i for i in idx if sign[i] != 0]
+        for i in idx:
+            if sign[i] == 0 and known:
+                sign[i] = sign[known[0]]
+    unsigned = (sign == 0) & (diag > 0)
+    return sign * diag, int(np.count_nonzero(unsigned))
+
+
+def zfs_thermal_shift(data: SpinPhononCouplingData, temps: Sequence[float], deg_groups=None) -> ThermalShift:
+    """D(T) - D(0) from the second-order Delta0 couplings: the cross-check of the couplings T2's dephasing uses.
+
+    The thermal average of F_z(m) sum_ij V2_00,ij q_i q_j is F_z(m) sum_i s_i (2 n_i + 1) (<q_i q_j> =
+    (2 n_i + 1) delta_ij), so E_m - E_m' moves by 3 (m^2 - m'^2) sum_i s_i (2 n_i + 1) and D by 3 sum_i s_i
+    (2 n_i + 1): D(T) - D(0) = 6 sum_i s_i n_i(T), s_i the signed diagonal (signed_diagonal_v00). Not included:
+    thermal expansion, and the first-order couplings at second order (a constant, or suppressed by D / hbar w).
+    """
+    from spinlabs.transition_rate import Phonons
+
+    data = data.to_unit("J").frequencies_to_unit("meV")
+    s, n_unsigned = signed_diagonal_v00(data, deg_groups)
+    freqs_mev = np.asarray(data.frequencies, dtype=float)
+    keep = freqs_mev > 0
+    to_mhz = 1.0 / CONSTANTS["MHz2J"]
+    temps = np.asarray(temps, dtype=float)
+    shift = np.array([6.0 * float(np.sum(s[keep] * Phonons.bose_einstein(freqs_mev[keep], T))) for T in temps])
+    return ThermalShift(temps, shift * to_mhz, 3.0 * float(np.sum(s[keep])) * to_mhz, n_unsigned)
 
 
 def compute_rates(

@@ -56,7 +56,7 @@ T1_STATES = ("lowest |m_s|", "highest |m_s|", "m_s = -S")
 _DATE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 
-CACHE_FORMAT = 2  # bump when the layout of the cached files changes
+CACHE_FORMAT = 3  # bump when the layout of the cached files changes
 KEEP_RESULTS = 3  # results kept in memory per kind (and T1 state); older ones come back from the disk cache
 KEEP_COUPLING_FILES = 2  # coupling files kept loaded for the rates (one NV_512 file is ~60 MB)
 _CODE_FINGERPRINT: str | None = None
@@ -433,6 +433,9 @@ class Settings:
     # the spectral functions of the couplings per dimensionless phonon coordinate q = Q sqrt(2 omega / hbar) (as
     # the rates use them: True), or with that sqrt(hbar / 2 omega) per mode taken out (dD/dQ). Spectral only
     zero_point: bool = True
+    # keep the pairs at zero frequency gap by symmetry in the two-phonon rates, T2's dephasing and the 2D spectral
+    # function (pipeline.zero_gap_pairs_left_out: one switch for T1 and T2); the diagonal treatment always keeps them
+    keep_zero_gap: bool = False
 
     def __post_init__(self):
         if self.pairs not in PAIR_TREATMENTS:
@@ -469,7 +472,8 @@ class Settings:
     def rate_key(self) -> tuple:
         key = (*self.coupling_key(), self.direct, float(self.sigma), float(self.t_min), float(self.t_max),
                float(self.t_step))
-        return key + (float(self.b_field_mt),) if self.b_field_mt else key  # B = 0 keeps the earlier cache keys
+        key = key + (float(self.b_field_mt),) if self.b_field_mt else key  # B = 0 keeps the earlier cache keys
+        return key + ("zero_gap",) if self.keep_zero_gap else key
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -523,10 +527,23 @@ class Rates:
     direct: str  # the direct model used (gaussian when Debye could not be fitted)
     warnings: list[str] = field(default_factory=list)
     b_field_mt: float = 0.0
+    # pure dephasing per coherence (pipeline.coherence_key) and the zero-gap pairs' part of it (1/s)
+    dephasing: dict[str, np.ndarray] | None = None
+    dephasing_zero_gap: dict[str, np.ndarray] | None = None
+    zero_gap_kept: bool = False
+    # D(T) - D(0) from the second-order Delta0 couplings (pipeline.zfs_thermal_shift), MHz per temperature
+    d_shift_mhz: np.ndarray | None = None
+    d_zero_point_mhz: float = 0.0
+    d_unsigned: int = 0  # modes left out of it: no tensor to sign their V2_00
 
     def total(self, processes) -> dict[str, np.ndarray]:
         directions = next(iter(self.rates.values())).keys()
         return {d: sum(np.asarray(self.rates[p][d], dtype=float) for p in processes) for d in directions}
+
+    def series(self) -> pipeline.RateSeries:
+        """As a pipeline.RateSeries (for pipeline.t2_series)."""
+        return pipeline.RateSeries(self.temperatures, self.rates, {}, self.spin, self.zfs_mev, dephasing=self.dephasing,
+                                   dephasing_zero_gap=self.dephasing_zero_gap, zero_gap_kept=self.zero_gap_kept)
 
 
 def zero_point_amplitude(frequencies_mev) -> np.ndarray:
@@ -778,7 +795,8 @@ class ProductionSession:
             return settings.coupling_key()
         if kind in ("spectral", "spectral_map"):
             key = (*settings.coupling_key(), float(settings.sigma))
-            return key if settings.zero_point else (*key, "per_Q")  # scaled: the earlier cache keys
+            key = key if settings.zero_point else (*key, "per_Q")  # scaled: the earlier cache keys
+            return (*key, "zero_gap") if settings.keep_zero_gap else key
         return settings.rate_key()
 
     # -- couplings --------------------------------------------------------------------------------------
@@ -924,7 +942,7 @@ class ProductionSession:
     def _rate_groups(c: Couplings, settings: Settings):
         """The degenerate groups the rate leaves the zero-gap pairs of out (TransitionRate.get_line_spectral_density),
         or None when the pair treatment keeps them."""
-        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs) else None
+        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs, settings.keep_zero_gap) else None
 
     def compute_rates(self, settings: Settings) -> Rates:
         c = self.get("couplings", settings)
@@ -939,6 +957,7 @@ class ProductionSession:
                 series = pipeline.rate_series(
                     self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, spectrum=spectrum, b_field_mt=b_field,
+                    zero_gap_groups=c.deg_groups,
                 )
             except Exception as exc:  # noqa: BLE001 -- a spectrum the Debye fit cannot use
                 if direct != "debye":
@@ -948,27 +967,47 @@ class ProductionSession:
                 series = pipeline.rate_series(
                     self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, b_field_mt=b_field,
+                    zero_gap_groups=c.deg_groups,
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             arrays = {f"{p}:{d}": np.asarray(v, dtype=float) for p, by_d in series.rates.items() for d, v in by_d.items()}
+            for name, values in (("dephasing", series.dephasing), ("dephasing_zero_gap", series.dephasing_zero_gap)):
+                arrays.update({f"{name}@{k}": np.asarray(v, dtype=float) for k, v in (values or {}).items()})
+            shift = pipeline.zfs_thermal_shift(self.rate_couplings(c), series.temperatures, c.deg_groups)
 
             def write(tmp: Path) -> None:
                 with open(tmp, "wb") as handle:
                     np.savez(handle, temperatures=series.temperatures, spin=series.spin, zfs_mev=series.zfs_mev,
-                             direct=direct, warnings=np.array(json.dumps(warnings)), **arrays)
+                             direct=direct, warnings=np.array(json.dumps(warnings)),
+                             zero_gap_kept=series.zero_gap_kept, d_shift_mhz=shift.shift_mhz,
+                             d_zero_point_mhz=shift.zero_point_mhz, d_unsigned=shift.n_unsigned, **arrays)
 
             _write_atomic(path, write)
         with np.load(path, allow_pickle=True) as d:
             rates: dict[str, dict[str, np.ndarray]] = {}
+            dephasing: dict[str, dict[str, np.ndarray]] = {"dephasing": {}, "dephasing_zero_gap": {}}
             for key in d.files:
                 if ":" in key:
                     process, direction = key.split(":", 1)
                     rates.setdefault(process, {})[direction] = np.asarray(d[key], dtype=float)
+                elif "@" in key:
+                    name, coherence = key.split("@", 1)
+                    dephasing[name][coherence] = np.asarray(d[key], dtype=float)
             return Rates(
                 temperatures=np.asarray(d["temperatures"], dtype=float), rates=rates, spin=float(d["spin"]),
                 zfs_mev=float(d["zfs_mev"]), direct=str(d["direct"]), warnings=json.loads(str(d["warnings"])),
-                b_field_mt=float(settings.b_field_mt),
+                b_field_mt=float(settings.b_field_mt), dephasing=dephasing["dephasing"] or None,
+                dephasing_zero_gap=dephasing["dephasing_zero_gap"] or None, zero_gap_kept=bool(d["zero_gap_kept"]),
+                d_shift_mhz=np.asarray(d["d_shift_mhz"], dtype=float), d_zero_point_mhz=float(d["d_zero_point_mhz"]),
+                d_unsigned=int(d["d_unsigned"]),
             )
+
+    def compute_t2(self, settings: Settings, which: str) -> tuple[pipeline.T2Series, np.ndarray | None]:
+        """The phonon-limited T2 of the coherence ``which`` (pipeline.T2_COHERENCES) from the production processes
+        (as T1) and the pure dephasing, and D(T) - D(0) (MHz) on the same temperatures."""
+        r = self.get("rates", settings)
+        levels = pipeline.coherence_levels(r.spin, which)
+        return pipeline.t2_series(r.series(), *levels, pipeline.PRODUCTION_PROCESSES), r.d_shift_mhz
 
     def compute_t1(self, settings: Settings, which: str) -> tuple[np.ndarray, np.ndarray, str]:
         """(temperatures, T1 in s, initial state) from the production processes (direct + two-phonon)."""

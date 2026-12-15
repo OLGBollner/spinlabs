@@ -389,6 +389,48 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
     return fig
 
 
+def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
+    """Phonon-limited T2 against temperature (top) and the ZFS's thermal shift D(T) - D(0) the same couplings give
+    (bottom), one colour per entry. ``entries``: (label, colour, (pipeline.T2Series, D shift in MHz or None)
+    [, treatment]). The top panel draws T2 (thick) and the relaxation limit 1 / Gamma_relax (thin, dotted: T2
+    without pure dephasing, at most 2 T1)."""
+    if not entries:
+        return message_figure("Add entries", dpi=dpi)
+    fig, axes = plt.subplots(2, 1, figsize=figsize or (6.4, 6.0), dpi=dpi, squeeze=False, sharex=True,
+                             layout="constrained", height_ratios=[2.2, 1])
+    ax, bx = axes[0, 0], axes[1, 0]
+    for label, color, (t2, shift), treatment in _series(entries):
+        hi, lo = t2.levels
+        style = pair_style(treatment)
+        values = t2.t2
+        ok = np.isfinite(values) & (values > 0)
+        ax.plot(t2.temperatures[ok], values[ok], color=color, ls=style, lw=1.6,
+                label=f"{label} ({_m_text(hi)} ↔ {_m_text(lo)})")
+        with np.errstate(divide="ignore"):
+            relax = 1.0 / t2.relaxation
+        ok = np.isfinite(relax) & (relax > 0)
+        ax.plot(t2.temperatures[ok], relax[ok], color=color, ls=":", lw=0.9)
+        if shift is not None:
+            bx.plot(t2.temperatures, shift, color=color, ls=style, lw=1.3)
+    ax.plot([], [], color="0.4", ls=":", lw=0.9, label="relaxation only (1/Γ_relax)")
+    ax.set_yscale("log")
+    ax.set_ylabel(r"$T_2$ (s), phonons only")
+    ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+    ax.legend(fontsize=7, frameon=False)
+    bx.axhline(0.0, color="0.4", lw=0.6, ls=":")
+    bx.set_ylabel("D(T) − D(0) (MHz)", fontsize=8)
+    bx.grid(True, ls=":", lw=0.5, alpha=0.6)
+    bx.set_xlabel("Temperature (K)")
+    return fig
+
+
+def _m_text(m: float) -> str:
+    """m_s for a legend: 0, +1, -1, +3/2, ..."""
+    if float(m).is_integer():
+        return f"{int(m):+d}".replace("-", "−") if m else "0"
+    return f"{'+' if m > 0 else '−'}{int(round(abs(2 * m)))}/2"
+
+
 def build_t1_figure(entries, *, ratio: bool = False, experiment=None, figsize=None, dpi: int = 100) -> Figure:
     """T1 against temperature, one line per entry; with ``ratio`` a second panel of T1 / T1(first entry: the reference, the comparison list's top shown entry).
     ``entries``: (label, colour, (temperatures, T1, initial state)[, treatment]); ``experiment``: [(legend, marker,
