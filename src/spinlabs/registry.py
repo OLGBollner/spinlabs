@@ -62,6 +62,28 @@ def stored_orders(raw: object) -> frozenset[int]:
         return frozenset()
 
 
+_FOLDER_DATE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
+
+
+def folder_date(path: str | Path) -> str:
+    """The version date of a packaged file or set: the last YYYYMMDD path part ('' when none)."""
+    for part in reversed(Path(path).parts):
+        match = _FOLDER_DATE.search(part)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def version_key(path: str | Path, row_id: int) -> tuple[str, int]:
+    """Sort key of a dataset version, oldest first: its folder date, then its registry id.
+
+    The date of the version folder decides, not the registration order: a data tree registered in one go
+    (``package --register-only``) gives its versions ids in the order the files were found, which can put an
+    older version after a newer one. The id only orders versions of the same date (or without one).
+    """
+    return folder_date(path), int(row_id)
+
+
 def more_complete(orders: frozenset[int], than: frozenset[int] | None) -> bool:
     """Whether data with ``orders`` should replace data with ``than`` when picking the latest.
 
@@ -519,8 +541,8 @@ def find_sublevel_sets(
     """Registered full-decontamination sets: {sublevel: file} per folder, oldest first.
 
     ``kind`` is packaged_zfs_sublevel (perturbation trees) or convergence_sublevel. With
-    ``latest`` one set per (defect, cell, pert scale, functional) is kept, the newest by its folder's
-    registration (highest id). ``functional``: PBE (default), HSE06 or ANY_FUNCTIONAL.
+    ``latest`` one set per (defect, cell, pert scale, functional) is kept, the newest by its folder's date
+    (version_key; the registry id breaks ties). ``functional``: PBE (default), HSE06 or ANY_FUNCTIONAL.
     """
     sql = "SELECT id, path, defect, cell_size, pert_scale, functional, spin_sublevel FROM files WHERE kind = ?"
     params: list[object] = [kind]
@@ -540,11 +562,11 @@ def find_sublevel_sets(
         entry = sets.setdefault(path.parent, {"id": row_id, "config": (d, c, p, f or "PBE"), "files": {}})
         entry["id"] = max(entry["id"], row_id)
         entry["files"][sublevel or path.stem] = path
-    ordered = sorted(sets.values(), key=lambda e: e["id"])
+    ordered = sorted(sets.items(), key=lambda fe: version_key(fe[0], fe[1]["id"]))
     if latest:
-        newest = {e["config"]: e for e in ordered}
-        ordered = sorted(newest.values(), key=lambda e: e["id"])
-    return [dict(sorted(e["files"].items())) for e in ordered]
+        newest = {e["config"]: (f, e) for f, e in ordered}
+        ordered = sorted(newest.values(), key=lambda fe: version_key(fe[0], fe[1]["id"]))
+    return [dict(sorted(e["files"].items())) for _, e in ordered]
 
 
 def method_names(name: str) -> list[str]:
@@ -588,7 +610,8 @@ def package_info(conn: sqlite3.Connection, path: str | Path) -> dict | None:
 
 
 def _group_sublevel_sets(rows: list[tuple]) -> list[tuple]:
-    """(path, pert_order, defect, cell_size, calc_method, pert_scale, functional) rows, oldest first, with the
+    """(path, pert_order, defect, cell_size, calc_method, pert_scale, functional) rows, oldest first (version_key:
+    folder date, then registry id), with the
     sublevel files of each full-decontamination set folded into one row for their folder.
 
     A set's orders are the ones every sublevel file has; it sorts by its newest file. Rows are
@@ -609,7 +632,7 @@ def _group_sublevel_sets(rows: list[tuple]) -> list[tuple]:
         entry["orders"] = orders if entry["orders"] is None else entry["orders"] & orders
     for folder, entry in sets.items():
         out.append((entry["id"], str(folder), json.dumps(sorted(entry["orders"])), *entry["config"]))
-    return [row[1:] for row in sorted(out, key=lambda r: r[0])]
+    return [row[1:] for row in sorted(out, key=lambda r: version_key(r[1], r[0]))]
 
 
 def find_packaged(
@@ -634,8 +657,9 @@ def find_packaged(
     pert-scale, functional) is kept: the one with the most perturbation orders, and among
     those the newest (:func:`more_complete`), so repackaged data replaces older
     versions and a first-order-only package never hides one with second-order
-    data. Newest is the latest first registration (highest id): re-registering
-    a file keeps its id but rewrites ``registered_at``.
+    data. Newest is the latest version folder date (version_key), the registry id only
+    breaking ties: registering a whole tree at once numbers its versions in the order the
+    files were found, not by age.
     """
     sql = (
         "SELECT id, path, pert_order, defect, cell_size, calc_method, pert_scale, functional, kind FROM files"

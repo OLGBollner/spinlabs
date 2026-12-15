@@ -99,8 +99,8 @@ class ProductionPackage:
     # Whether it holds second-order data (pairs, or central -Q runs): without it there is no two-phonon spectral
     # function, rate or T1. Older first-order-only packages (*_1d.npz) and empty ones are not complete.
     complete: bool = True
-    # Registry id (a full-decontamination set: its newest file). Within a setup the highest id is the latest
-    # data, as registry.find_packaged(latest=True) picks it.
+    # Registry id (a full-decontamination set: its newest file). Within a setup the latest data is the latest
+    # folder date, the id breaking ties (registry.version_key), as registry.find_packaged(latest=True) picks it.
     registered: int = 0
     # The AO dataset of a full-decontamination set: its high-spin sublevel file (e.g. ms_1), the m_s = S
     # determinant with the AO occupations, here on its own as an AO package (central differences, the set's step)
@@ -216,7 +216,7 @@ def production_packages(conn=None, *, complete_only: bool = True) -> list[Produc
     # Filtered after a decontamination set's sublevel files are merged: one first-order-only file makes the set
     # incomplete
     packages = [p for p in out.values() if p.complete or not complete_only]
-    packages.sort(key=lambda p: -p.registered)  # newest first within each setup
+    packages.sort(key=lambda p: registry.version_key(p.path, p.registered), reverse=True)  # newest first per setup
     return sorted(packages, key=lambda p: (p.defect, p.cell or 0, p.setup[2], p.step if p.step is not None else -1))
 
 
@@ -256,7 +256,7 @@ def production_setups(packages: list[ProductionPackage]) -> dict[str, list[Produ
     for package in packages:
         groups.setdefault(package.setup_key, []).append(package)
     for versions in groups.values():
-        versions.sort(key=lambda p: -p.registered)
+        versions.sort(key=lambda p: registry.version_key(p.path, p.registered), reverse=True)
     return groups
 
 
