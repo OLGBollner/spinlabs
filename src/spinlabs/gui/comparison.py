@@ -1035,7 +1035,7 @@ class ComparisonTab(ttk.Frame):
                       5: ("t2", (self.t2_coherence,))}[view]
         variants = [(None, self.settings)] if view == 0 else self._variants()  # couplings: one treatment (_figure)
         needs = [(e.session, settings, kind, args) for e in self.shown for _name, settings in variants]
-        if view == 5:  # T1 for T1 / T2; the rates for D(T) in the report and Details (T2 reads them in the worker)
+        if view == 5:  # T1 for T2 / T1; the rates for D(T) in the report and Details (T2 reads them in the worker)
             needs += [(e.session, settings, k, a) for e in self.shown for _name, settings in variants
                       for k, a in (("t1", (self.t1_state,)), ("rates", ()))]
         return needs
