@@ -1020,7 +1020,10 @@ class ComparisonTab(ttk.Frame):
         if view == 4:
             return pplots.build_t1_figure(self._drawn("t1", self.t1_state), ratio=self.ratio,
                                           experiment=self._experiment_t1(), figsize=figsize)
-        return pplots.build_t2_figure(self._drawn("t2", self.t2_coherence), figsize=figsize)
+        t1 = {(e.package.key, treatment): result for e, treatment, result in self._fetch("t1", self.t1_state)}
+        return pplots.build_t2_figure(
+            [(e.package.long_label, e.color, (t2[0], t1.get((e.package.key, treatment))), treatment)
+             for e, treatment, t2 in self._fetch("t2", self.t2_coherence)], figsize=figsize)
 
     def _needs(self, view: int) -> list[tuple]:
         """(session, settings, kind, args) of the results a view draws."""
@@ -1032,8 +1035,9 @@ class ComparisonTab(ttk.Frame):
                       5: ("t2", (self.t2_coherence,))}[view]
         variants = [(None, self.settings)] if view == 0 else self._variants()  # couplings: one treatment (_figure)
         needs = [(e.session, settings, kind, args) for e in self.shown for _name, settings in variants]
-        if view == 5:  # T2 comes from the rates in the worker: fetch them too, for D(T) in the report and Details
-            needs += [(e.session, settings, "rates", ()) for e in self.shown for _name, settings in variants]
+        if view == 5:  # T1 for T1 / T2; the rates for D(T) in the report and Details (T2 reads them in the worker)
+            needs += [(e.session, settings, k, a) for e in self.shown for _name, settings in variants
+                      for k, a in (("t1", (self.t1_state,)), ("rates", ()))]
         return needs
 
     def _map_entry(self) -> Entry:

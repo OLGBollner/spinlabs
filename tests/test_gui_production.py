@@ -168,8 +168,12 @@ def test_t2_dephasing_and_thermal_shift_come_from_the_rates_and_their_disk_cache
     assert np.all(with_pairs.dephasing["1_and_0"] >= rates.dephasing["1_and_0"])
     assert np.allclose(with_pairs.dephasing_zero_gap["1_and_0"], rates.dephasing_zero_gap["1_and_0"])
     assert Settings.from_dict(kept.to_dict()) == kept
-    fig = pplots.build_t2_figure([("A", "#1f77b4", (t2, d_shift)), ("B", "#d62728", (dq, None), "sqrt")])
-    assert len(fig.axes) == 2 and fig.axes[1].get_ylabel().startswith("D(T)")
+    t1 = session.get("t1", SETTINGS, T1_STATES[0])
+    fig = pplots.build_t2_figure([("A", "#1f77b4", (t2, t1)), ("B", "#d62728", (dq, None), "sqrt")])
+    assert len(fig.axes) == 2 and fig.axes[1].get_ylabel() == "$T_1$ (ms_0) / $T_2$"
+    ratio = fig.axes[1].get_lines()[0].get_ydata()
+    assert np.allclose(ratio, (t1[1] / t2.t2)[np.isfinite(t1[1] / t2.t2)])
+    assert np.all(ratio >= 0.5 - 1e-12)  # T2 <= 2 T1 for the pumped state's coherence
     assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()][:2] == ["A (+1 ↔ 0)", "B, sqrt (+1 ↔ −1)"]
 
 

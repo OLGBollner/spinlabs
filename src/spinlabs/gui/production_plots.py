@@ -390,16 +390,17 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
 
 
 def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
-    """Phonon-limited T2 against temperature (top) and the ZFS's thermal shift D(T) - D(0) the same couplings give
-    (bottom), one colour per entry. ``entries``: (label, colour, (pipeline.T2Series, D shift in MHz or None)
-    [, treatment]). The top panel draws T2 (thick) and the relaxation limit 1 / Gamma_relax (thin, dotted: T2
-    without pure dephasing, at most 2 T1)."""
+    """Phonon-limited T2 against temperature (top) and T1 / T2 (bottom), one colour per entry. ``entries``: (label,
+    colour, (pipeline.T2Series, (temperatures, T1, initial state) or None)[, treatment]). The top panel draws T2
+    (thick) and the relaxation limit 1 / Gamma_relax (thin, dotted: T2 without pure dephasing). The bottom panel's
+    dotted line is T2 = 2 T1 (T1 / T2 = 1/2); the higher an entry lies above it, the more pure dephasing shortens T2."""
     if not entries:
         return message_figure("Add entries", dpi=dpi)
     fig, axes = plt.subplots(2, 1, figsize=figsize or (6.4, 6.0), dpi=dpi, squeeze=False, sharex=True,
                              layout="constrained", height_ratios=[2.2, 1])
     ax, bx = axes[0, 0], axes[1, 0]
-    for label, color, (t2, shift), treatment in _series(entries):
+    states = set()
+    for label, color, (t2, t1), treatment in _series(entries):
         hi, lo = t2.levels
         style = pair_style(treatment)
         values = t2.t2
@@ -410,16 +411,25 @@ def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
             relax = 1.0 / t2.relaxation
         ok = np.isfinite(relax) & (relax > 0)
         ax.plot(t2.temperatures[ok], relax[ok], color=color, ls=":", lw=0.9)
-        if shift is not None:
-            bx.plot(t2.temperatures, shift, color=color, ls=style, lw=1.3)
+        if t1 is not None:
+            temps, t1_values, state = t1
+            states.add(state)
+            common, i, j = np.intersect1d(temps, t2.temperatures, return_indices=True)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = np.asarray(t1_values)[i] / values[j]
+            ok = np.isfinite(ratio) & (ratio > 0)
+            bx.plot(common[ok], ratio[ok], color=color, ls=style, lw=1.3)
     ax.plot([], [], color="0.4", ls=":", lw=0.9, label="relaxation only (1/Γ_relax)")
     ax.set_yscale("log")
     ax.set_ylabel(r"$T_2$ (s), phonons only")
     ax.grid(True, ls=":", lw=0.5, alpha=0.6)
     ax.legend(fontsize=7, frameon=False)
-    bx.axhline(0.0, color="0.4", lw=0.6, ls=":")
-    bx.set_ylabel("D(T) − D(0) (MHz)", fontsize=8)
+    bx.axhline(0.5, color="0.4", lw=0.8, ls=":", label="$T_2 = 2T_1$")
+    bx.set_ylim(bottom=0)
+    state = f" ({', '.join(sorted(states))})" if states else ""
+    bx.set_ylabel(f"$T_1${state} / $T_2$", fontsize=8)
     bx.grid(True, ls=":", lw=0.5, alpha=0.6)
+    bx.legend(fontsize=7, frameon=False)
     bx.set_xlabel("Temperature (K)")
     return fig
 
