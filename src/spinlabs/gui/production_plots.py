@@ -389,11 +389,11 @@ def build_rates_figure(entries, channels, processes, *, mirror: bool = False, ex
     return fig
 
 
-def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
+def build_t2_figure(entries, *, relaxation: bool = False, figsize=None, dpi: int = 100) -> Figure:
     """Phonon-limited T2 against temperature (top) and T2 / T1 (bottom), one colour per entry. ``entries``: (label,
-    colour, (pipeline.T2Series, (temperatures, T1, initial state) or None)[, treatment]). The top panel draws T2
-    (thick) and the relaxation limit 1 / Gamma_relax (thin, dotted: T2 without pure dephasing). The bottom panel's
-    dotted line is the bound T2 = 2 T1; the further an entry lies below it, the more pure dephasing shortens T2."""
+    colour, (pipeline.T2Series, (temperatures, T1, initial state) or None)[, treatment]). With ``relaxation`` both
+    panels add each entry's relaxation-only T2, 1 / Gamma_relax (thin, dotted: T2 without pure dephasing). The
+    bottom panel's grey dotted line is the bound T2 = 2 T1."""
     if not entries:
         return message_figure("Add entries", dpi=dpi)
     fig, axes = plt.subplots(2, 1, figsize=figsize or (6.4, 6.0), dpi=dpi, squeeze=False, sharex=True,
@@ -409,8 +409,9 @@ def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
                 label=f"{label} ({_m_text(hi)} ↔ {_m_text(lo)})")
         with np.errstate(divide="ignore"):
             relax = 1.0 / t2.relaxation
-        ok = np.isfinite(relax) & (relax > 0)
-        ax.plot(t2.temperatures[ok], relax[ok], color=color, ls=":", lw=0.9)
+        if relaxation:
+            ok = np.isfinite(relax) & (relax > 0)
+            ax.plot(t2.temperatures[ok], relax[ok], color=color, ls=":", lw=0.9)
         if t1 is not None:
             temps, t1_values, state = t1
             states.add(state)
@@ -419,7 +420,13 @@ def build_t2_figure(entries, *, figsize=None, dpi: int = 100) -> Figure:
                 ratio = values[j] / np.asarray(t1_values)[i]
             ok = np.isfinite(ratio) & (ratio > 0)
             bx.plot(common[ok], ratio[ok], color=color, ls=style, lw=1.3)
-    ax.plot([], [], color="0.4", ls=":", lw=0.9, label="relaxation only (1/Γ_relax)")
+            if relaxation:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    relax_ratio = relax[j] / np.asarray(t1_values)[i]
+                ok = np.isfinite(relax_ratio) & (relax_ratio > 0)
+                bx.plot(common[ok], relax_ratio[ok], color=color, ls=":", lw=0.9)
+    if relaxation:
+        ax.plot([], [], color="0.4", ls=":", lw=0.9, label="relaxation only (1/Γ_relax)")
     ax.set_yscale("log")
     ax.set_ylabel(r"$T_2$ (s), phonons only")
     ax.grid(True, ls=":", lw=0.5, alpha=0.6)

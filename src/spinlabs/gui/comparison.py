@@ -115,6 +115,7 @@ class ComparisonTab(ttk.Frame):
         self.t1_state = T1_STATES[0]
         self.t2_coherence = T2_COHERENCES[0]
         self.ratio = False
+        self.t2_relaxation = False  # the T2 view's relaxation-only lines (1 / Gamma_relax)
         self.map_key: str | None = None  # the package the 2D map shows (by key: removals and moves keep it)
         self.show_experiment = True
         self.experiment_off: set[str] = set()  # series (ExperimentSeries.key) unticked by the user: all start ticked
@@ -289,6 +290,13 @@ class ComparisonTab(ttk.Frame):
                        "(it moves +m and −m alike): relaxation only\n"
                        "1/T2 = ½(decay out of both levels, the production T1 processes) + pure dephasing (elastic "
                        "two-phonon scattering through V₂ of Δ0). No spin bath: an upper bound on a measured T2.")
+        self.t2_relaxation_var = tk.BooleanVar(value=self.t2_relaxation)
+        relaxation = ttk.Checkbutton(box, text="T2: relaxation only (1/Γ_relax)", variable=self.t2_relaxation_var,
+                                     command=self._on_option)
+        relaxation.pack(anchor=tk.W, padx=6, pady=1)
+        tip(relaxation, "Add each entry's T2 without pure dephasing, 1/Γ_relax, as a thin dotted line in the T2 view "
+                        "(and its ratio to T1 below). It is 2 T1 only when T1 and T2 decay through the same channels: "
+                        "for the NV 0 ↔ +1 coherence it is 2/(3Ω + γ) against T1 = 1/(3Ω).")
         self.zero_gap_var = tk.BooleanVar(value=self.settings.keep_zero_gap)
         zero_gap = ttk.Checkbutton(box, text="Keep the zero-gap pairs (T1 and T2)", variable=self.zero_gap_var,
                                    command=self._zero_gap_toggled)
@@ -601,6 +609,7 @@ class ComparisonTab(ttk.Frame):
         self.t1_state = self.state_var.get() or T1_STATES[0]
         self.t2_coherence = self.coherence_var.get() or T2_COHERENCES[0]
         self.ratio = bool(self.ratio_var.get())
+        self.t2_relaxation = bool(self.t2_relaxation_var.get())
         chosen = self.map_combo.current()  # by position: identical labels stay distinct
         if 0 <= chosen < len(self.entries):
             self.map_key = self.entries[chosen].package.key
@@ -873,6 +882,7 @@ class ComparisonTab(ttk.Frame):
             var.set(name in self.processes)
         self.state_var.set(self.t1_state)
         self.ratio_var.set(self.ratio)
+        self.t2_relaxation_var.set(self.t2_relaxation)
         s = self.settings
         self.sigma_var.set(f"{s.sigma:g}")
         self.b_var.set(f"{s.b_field_mt:g}")
@@ -981,7 +991,8 @@ class ComparisonTab(ttk.Frame):
 
     def _view_key(self, view: int) -> tuple:
         return (view, tuple(e.package.key for e in self.shown), tuple(sorted(self.channels)),
-                self.log, tuple(sorted(self.processes)), self.t1_state, self.t2_coherence, self.ratio, self.map_entry,
+                self.log, tuple(sorted(self.processes)), self.t1_state, self.t2_coherence, self.t2_relaxation, self.ratio,
+                self.map_entry,
                 self.settings.rate_key(), self.settings.zero_point, tuple(self.pair_modes), self.show_experiment,
                 tuple(sorted(self.experiment_off)))
 
@@ -1023,7 +1034,8 @@ class ComparisonTab(ttk.Frame):
         t1 = {(e.package.key, treatment): result for e, treatment, result in self._fetch("t1", self.t1_state)}
         return pplots.build_t2_figure(
             [(e.package.long_label, e.color, (t2[0], t1.get((e.package.key, treatment))), treatment)
-             for e, treatment, t2 in self._fetch("t2", self.t2_coherence)], figsize=figsize)
+             for e, treatment, t2 in self._fetch("t2", self.t2_coherence)], relaxation=self.t2_relaxation,
+            figsize=figsize)
 
     def _needs(self, view: int) -> list[tuple]:
         """(session, settings, kind, args) of the results a view draws."""
@@ -1230,7 +1242,7 @@ class ComparisonTab(ttk.Frame):
             "colors": [e.color for e in self.entries], "hidden": [str(e.package.path) for e in self.entries if e.hidden],
             "settings": self.settings.to_dict(), "pair_modes": list(self.pair_modes), "channels": sorted(self.channels),
             "log": self.log, "processes": sorted(self.processes), "t1_state": self.t1_state,
-            "t2_coherence": self.t2_coherence, "ratio": self.ratio,
+            "t2_coherence": self.t2_coherence, "t2_relaxation": self.t2_relaxation, "ratio": self.ratio,
             "map_entry": self.map_entry, "map_key": self.map_key, "show_experiment": self.show_experiment,
             "experiment_off": sorted(self.experiment_off), "experiment_open": sorted(self.experiment_open),
             "entry_groups_closed": sorted(self.entry_groups_closed),
@@ -1248,6 +1260,7 @@ class ComparisonTab(ttk.Frame):
         self.t2_coherence = (state.get("t2_coherence") if state.get("t2_coherence") in T2_COHERENCES
                              else T2_COHERENCES[0])
         self.ratio = bool(state.get("ratio", False))
+        self.t2_relaxation = bool(state.get("t2_relaxation", False))
         self.map_key = state.get("map_key")  # older sessions saved an index: resolved below
         saved_index = int(state.get("map_entry") or 0)
         self.show_experiment = bool(state.get("show_experiment", True))

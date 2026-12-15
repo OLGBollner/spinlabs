@@ -174,6 +174,11 @@ def test_t2_dephasing_and_thermal_shift_come_from_the_rates_and_their_disk_cache
     ratio = fig.axes[1].get_lines()[0].get_ydata()
     assert np.allclose(ratio, (t2.t2 / t1[1])[np.isfinite(t2.t2 / t1[1])])
     assert np.all(ratio <= 2 + 1e-12)  # T2 <= 2 T1 for the pumped state's coherence
+    assert len(fig.axes[0].get_lines()) == 2  # T2 alone: no relaxation-only lines by default
+    with_relax = pplots.build_t2_figure([("A", "#1f77b4", (t2, t1))], relaxation=True)
+    top, bottom = with_relax.axes[0].get_lines(), with_relax.axes[1].get_lines()
+    assert np.allclose(top[1].get_ydata(), 1 / t2.relaxation) and top[1].get_linestyle() == ":"
+    assert np.allclose(bottom[1].get_ydata(), (1 / t2.relaxation) / t1[1])
     assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()][:2] == ["A (+1 ↔ 0)", "B, sqrt (+1 ↔ −1)"]
 
 
