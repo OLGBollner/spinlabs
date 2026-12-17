@@ -1,4 +1,5 @@
-"""CLI command ``spinlabs calc zfs``: the ZFS of one SCF/ZFS run folder from its OUTCAR(s) (spinlabs.zfs_calc)."""
+"""CLI commands ``spinlabs calc zfs``: the ZFS of one SCF/ZFS run folder from its OUTCAR(s) (spinlabs.zfs_calc);
+``spinlabs calc s2``: the spin contamination <S^2> of a spin-polarised run from its WAVECAR (spinlabs.vasp.paw)."""
 
 from __future__ import annotations
 
@@ -30,6 +31,21 @@ def build_calc_parser(subparsers) -> None:
     add_verbosity_args(zfs)
     zfs.set_defaults(func=_run_zfs)
 
+    s2 = subparsers.add_parser(
+        "s2",
+        help="<S^2> of a spin-polarised run from its WAVECAR, with PAW overlaps (POTCAR projectors), and how much "
+        "of each unpaired up orbital lies in the occupied down space",
+    )
+    s2.add_argument("path", type=resolve_path, help="the run folder: WAVECAR, POTCAR, the structure (and IBZKPT)")
+    s2.add_argument("--wavecar", default="WAVECAR", help="WAVECAR file name in the folder (default WAVECAR)")
+    s2.add_argument("--structure", default="POSCAR",
+                    help="the positions the WAVECAR belongs to (default POSCAR; a relaxation: its last ionic step)")
+    s2.add_argument("--orbitals", type=int, default=4, help="paired up orbitals listed per k-point (default 4)")
+    s2.add_argument("--kpoints", type=int, default=1, help="k-points listed (default 1)")
+    s2.add_argument("--json", type=resolve_path, default=None, help="also write the numbers to this JSON file")
+    add_verbosity_args(s2)
+    s2.set_defaults(func=_run_s2)
+
 
 def _run_zfs(args: argparse.Namespace) -> None:
     from spinlabs.zfs_calc import compute_zfs
@@ -59,4 +75,44 @@ def _run_zfs(args: argparse.Namespace) -> None:
         print("    " + " ".join(f"{v:10.3f}" for v in row))
     if args.json is not None:
         args.json.write_text(json.dumps(summary, indent=2))
+        print(f"written: {args.json}")
+
+
+S2_NORM_TOL = 1e-4  # PAW norms of the orbitals: 1 to ~1e-6 when projectors, positions and storage are right
+
+
+def _run_s2(args: argparse.Namespace) -> None:
+    from spinlabs.vasp.paw import spin_contamination
+
+    try:
+        res = spin_contamination(args.path, args.wavecar, args.structure)
+    except (ValueError, FileNotFoundError) as error:
+        raise SystemExit(f"error: {error}")
+    s = res.spin
+    print(f"{res.path} ({res.storage}, {len(res.kpoints)} k-point{'s' * (len(res.kpoints) > 1)}): "
+          f"N_up {res.n_up}, N_down {res.n_down}, S = {s:g}")
+    print(f"<S^2> = {res.s2:.5f}  (S(S+1) = {s * (s + 1):g}, contamination {res.contamination:.5f})")
+    print(f"PAW check: max |<psi|psi> - 1| = {res.max_norm_error:.1e}, max |<psi_m|psi_n>| (m != n) = "
+          f"{res.max_overlap_error:.1e}")
+    if res.max_norm_error > S2_NORM_TOL:
+        print("  warning: PAW norms away from 1: wrong structure (positions) for this WAVECAR, or another POTCAR")
+    n_unpaired = res.n_up - res.n_down
+    for kp in res.kpoints[: args.kpoints]:
+        unp = kp.unpaired(n_unpaired)
+        paired = np.setdiff1d(np.arange(len(kp.p)), unp)
+        top = paired[np.argsort(1 - kp.p[paired])[::-1][: args.orbitals]]
+        print(f"  k-point {kp.k + 1} (weight {kp.weight:.4f}): contamination {kp.contamination:.5f}")
+        print("    unpaired up orbitals, p = weight in the occupied down space: "
+              + ", ".join(f"band {kp.up_bands[i]} ({kp.up_eigenvalues[i]:.3f} eV) {kp.p[i]:.5f}" for i in unp))
+        print(f"    paired up orbitals: sum (1 - p) = {np.sum(1 - kp.p[paired]):.5f}; largest "
+              + ", ".join(f"band {kp.up_bands[i]} {1 - kp.p[i]:.5f}" for i in top))
+    if args.json is not None:
+        data = {
+            "wavecar": str(res.path), "storage": res.storage, "n_up": res.n_up, "n_down": res.n_down, "S": s,
+            "S2": res.s2, "contamination": res.contamination, "max_norm_error": res.max_norm_error,
+            "max_overlap_error": res.max_overlap_error,
+            "kpoints": [{"k": kp.k + 1, "weight": kp.weight, "contamination": kp.contamination,
+                         "up_bands": kp.up_bands.tolist(), "p": kp.p.tolist()} for kp in res.kpoints],
+        }
+        args.json.write_text(json.dumps(data, indent=2))
         print(f"written: {args.json}")
