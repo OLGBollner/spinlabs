@@ -151,14 +151,15 @@ def _half_sphere():
 
 
 def _real_orbitals(rng, n_orbitals):
-    """Orthonormal real orbitals in vasp_gam storage: rows (G = 0, half-sphere G); orthonormalised in the
-    real coordinates (c_0, sqrt2 Re c_G, sqrt2 Im c_G), in which the full-sphere overlap is the dot product."""
+    """Orthonormal real orbitals in vasp_gam storage: rows (s_0 = c_0, half-sphere s_G = sqrt2 c_G); orthonormalised
+    in the real coordinates (c_0, sqrt2 Re c_G, sqrt2 Im c_G) = (s_0, Re s_G, Im s_G), in which the full-sphere
+    overlap is the dot product."""
     n_half = _half_sphere()
     q, _ = np.linalg.qr(rng.normal(size=(2 * n_half - 1, n_orbitals)))
     q = q.T
     coeffs = np.zeros((n_orbitals, n_half), dtype=complex)
     coeffs[:, 0] = q[:, 0]
-    coeffs[:, 1:] = (q[:, 1:n_half] + 1j * q[:, n_half:]) / np.sqrt(2)
+    coeffs[:, 1:] = q[:, 1:n_half] + 1j * q[:, n_half:]
     return coeffs
 
 
@@ -180,8 +181,8 @@ def test_a_gamma_only_wavecar_is_recognised():
 
 
 def test_vasp_gam_overlaps_are_the_full_sphere_ones(tmp_path):
-    """Stored half-sphere coefficients give <a|b> = a_0^* b_0 + 2 Re sum a_G^* b_G: real, and the overlap of
-    the full real orbitals; the vasp_std treatment of the same file (no factor 2, complex) is not."""
+    """Stored half-sphere coefficients (G != 0 scaled by sqrt2) give <a|b> = Re sum s_a^* s_b: real, and the
+    overlap of the full real orbitals; the vasp_std treatment of the same file (complex) is not."""
     from spinlabs.vasp.wavecar import GAM, STD, wavecar_storage
 
     run, _ = _gam_run(tmp_path, theta=30.0)
@@ -190,8 +191,34 @@ def test_vasp_gam_overlaps_are_the_full_sphere_ones(tmp_path):
     t = np.radians(30.0)
     assert m.dtype.kind == "f"
     assert np.allclose(m, [[np.cos(t), np.sin(t)], [np.sin(t), -np.cos(t)]], atol=1e-5)
-    wrong = pair_overlap(run / "WAVECAR", (3, 4), storage=STD)  # what the old code computed
-    assert not np.allclose(np.abs(wrong), np.abs(m), atol=1e-2)
+    wrong = pair_overlap(run / "WAVECAR", (3, 4), storage=STD)  # the vasp_std reading: a spurious imaginary part
+    assert np.allclose(wrong.real, m, atol=1e-5) and np.abs(wrong.imag).max() > 1e-3
+
+
+def test_vasp_gam_storage_is_the_full_sphere_with_g_scaled_by_sqrt2(tmp_path):
+    """One real orbital written both ways: vasp_std (every G of the sphere) and vasp_gam (G = 0, then one G of each
+    +-G pair, scaled by sqrt2, the scaling checked on NV_64 vasp_gam HSE against vasp_std PBE). The stored vasp_gam
+    coefficients give the same norm and overlaps as the full sphere, and the same orbital on the grid."""
+    from spinlabs.vasp.wavecar import GAM, STD, _inner, gvectors, orbital_grid
+
+    full_g = gvectors(LATTICE, ENCUT, np.zeros(3), STD)
+    half_g = gvectors(LATTICE, ENCUT, np.zeros(3), GAM)
+    where = {tuple(g): i for i, g in enumerate(full_g)}
+    stored = _real_orbitals(np.random.default_rng(5), NB) * np.array([0.7, 1.0, 1.3, 0.9])[:, None]  # norms != 1
+    full = np.zeros((NB, len(full_g)), complex)
+    for j, g in enumerate(half_g):
+        c = stored[:, j] if j == 0 else stored[:, j] / np.sqrt(2)
+        full[:, where[tuple(g)]] = c
+        if j:
+            full[:, where[tuple(-g)]] = c.conj()
+    assert np.allclose(_inner(stored, stored, GAM), np.real(_inner(full, full, STD)), atol=1e-12)
+    assert np.allclose(np.diag(_inner(stored, stored, GAM)), [0.49, 1.0, 1.69, 0.81])
+    _wavecar(tmp_path / "gam", stored, stored, nplw=len(half_g))
+    _wavecar(tmp_path / "std", full, full, nplw=len(full_g))
+    for band in (1, 3):
+        psi_gam = orbital_grid(tmp_path / "gam", 0, band, spacing=0.1)
+        psi_std = orbital_grid(tmp_path / "std", 0, band, spacing=0.1)
+        assert np.allclose(psi_gam, psi_std, atol=1e-6)  # complex64 records
 
 
 def test_a_vasp_gam_down_pair_is_aligned_by_a_real_rotation(tmp_path, capsys):
@@ -289,7 +316,7 @@ def test_a_gamma_only_orbital_is_real(tmp_path):
     assert len(half) == (full + 1) // 2
     one = int(np.flatnonzero((half == [0, 1, 0]).all(axis=1))[0])
     up = np.zeros((NB, len(half)), complex)
-    up[1, 0], up[1, one] = 0.5, 1.0  # 0.5 + exp(2 pi i y) + exp(-2 pi i y) = 0.5 + 2 cos(2 pi y)
+    up[1, 0], up[1, one] = 0.5, np.sqrt(2)  # stored sqrt2 c_G: 0.5 + exp(2 pi i y) + exp(-2 pi i y) = 0.5 + 2 cos(2 pi y)
     _wavecar(tmp_path / "WAVECAR", up, up, nplw=len(half))
     psi = orbital_grid(tmp_path / "WAVECAR", 1, 2, spacing=0.1)
     assert np.allclose(psi.imag, 0)

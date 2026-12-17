@@ -15,11 +15,15 @@ complex64 for rtag 45200 and complex128 for 45210.
 vasp_std and vasp_gam WAVECARs are both aligned, each in its own storage (:func:`wavecar_storage`,
 from each k-point's plane-wave count against the full ENCUT sphere). vasp_gam stores real orbitals
 (psi(-G) = psi(G)^*) by G = 0 and one G of each +-G pair, about half the sphere, under the same
-precision tag: its overlaps are <a|b> = a_0^* b_0 + 2 Re sum_{G != 0} a_G^* b_G over the stored
-coefficients, a real matrix, and the rotation is the real orthogonal one, so the rotated orbitals
-stay real. (Treated as vasp_std, a vasp_gam file got overlaps without the factor 2 and a complex
-rotation that broke the real-wavefunction condition: the NV_64 HSE run of 2026-11-27, vasp_gam
-5.4.4, had its down e pair rotated 88.6 deg that way and its ms_0 sublevels lost the C3v symmetry.)
+precision tag, with the G != 0 coefficients scaled by sqrt(2): stored s_0 = c_0, s_G = sqrt(2) c_G. So its
+overlaps are <a|b> = a_0^* b_0 + 2 Re sum_{G != 0} a_G^* b_G = Re sum_G s_a^* s_b over the stored
+coefficients, a real matrix, and the rotation is the real orthogonal one, so the rotated orbitals stay real.
+(Checked on NV_64, vasp_gam 5.4.4 HSE against vasp_std PBE at the same structure: with this scaling the
+lowest bands' norms agree to 1e-3 and |<HSE|PBE>| = 1.0000; read unscaled, the norms come out 1.17-2.10.
+Treated as vasp_std, a vasp_gam file got a complex rotation that broke the real-wavefunction condition: the
+NV_64 HSE run of 2026-11-27 had its down e pair rotated 88.6 deg that way and its ms_0 sublevels lost the
+C3v symmetry. Until 2026-12-17 the overlaps here also doubled the G != 0 terms of the stored, already scaled,
+coefficients: real, so the rotation stayed real, but the overlaps and the rotation were off.)
 """
 
 from __future__ import annotations
@@ -127,14 +131,16 @@ def check_full_sphere(path: str | Path) -> None:
         raise ValueError(f"{path}: a Gamma-only (vasp_gam) WAVECAR, not vasp_std")
 
 
+GAM_SCALE = np.sqrt(2.0)  # vasp_gam stores sqrt(2) c_G for every G != 0 (and c_0 as it is)
+
+
 def _inner(a: np.ndarray, b: np.ndarray, storage: str) -> np.ndarray:
-    """<a_i|b_j> over the full sphere from stored coefficients (rows): vasp_gam rows hold G = 0 first
-    and one G of each +-G pair of a real orbital, so <a|b> = a_0^* b_0 + 2 Re sum_{G != 0} a_G^* b_G."""
+    """<a_i|b_j> over the full sphere from stored coefficients (rows). vasp_gam rows hold G = 0 first and
+    one G of each +-G pair of a real orbital, the G != 0 ones scaled by sqrt(2) (GAM_SCALE), so
+    <a|b> = a_0^* b_0 + 2 Re sum_{G != 0} a_G^* b_G is the real part of the plain sum over the stored ones."""
     if storage == STD:
         return a.conj() @ b.T
-    weights = np.full(a.shape[1], 2.0)
-    weights[0] = 1.0
-    return np.real((a.conj() * weights) @ b.T)
+    return np.real(a.conj() @ b.T)
 
 
 def _nplw(path: Path, header: WavecarHeader, spin: int, k: int) -> int:
@@ -319,7 +325,7 @@ def orbital_grid(path: str | Path, spin: int, band: int, k: int = 0, *, centre=(
     (complex, (n1, n2, n3)): point (i, j, l) at fractional ``centre`` + ((i, j, l) - n // 2) / n, so the grid's
     middle is at ``centre`` and it covers one cell. Normalised to sum |psi|^2 dV = 1 over the cell (A^-3).
 
-    vasp_gam orbitals come out real (the stored half of the sphere and its complex conjugate at -G). The grid is
+    vasp_gam orbitals come out real (the stored half of the sphere, unscaled, and its complex conjugate at -G). The grid is
     at least as fine as the plane-wave basis and about ``spacing`` (A) apart. ``table``: the file's
     :func:`read_band_table`, to skip reading it again. Without the PAW augmentation (the pseudo-orbital).
     """
@@ -333,7 +339,8 @@ def orbital_grid(path: str | Path, spin: int, band: int, k: int = 0, *, centre=(
     shape = _fft_shape(g, lattice, spacing)
     centre = np.asarray(centre, dtype=float)
     coeffs = coeffs * np.exp(2j * np.pi * ((g + kpoint) @ centre))  # psi(centre + u): a shift, no interpolation
-    if table.storage == GAM:  # psi(-G) = psi(G)^*: the other half of the sphere
+    if table.storage == GAM:  # unscale G != 0 (GAM_SCALE); psi(-G) = psi(G)^*: the other half of the sphere
+        coeffs[1:] /= GAM_SCALE
         g = np.vstack([g, -g[1:]])
         coeffs = np.concatenate([coeffs, coeffs[1:].conj()])
     spectrum = np.zeros(shape, dtype=np.complex128)
