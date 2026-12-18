@@ -39,6 +39,8 @@ from spinlabs.vasp import wavecar as W
 
 NTABLE = 100  # points of each POTCAR projector table (NPSNL, NPSRNL)
 OCC_THRESHOLD = 0.5
+BLOCK = 256  # bands converted to complex128 at a time: large cells (576 atoms, ~1e5 plane waves) fit in a few GB
+ATOM_GROUP = 32  # atoms projected in one product: few enough that their projectors fit beside a block of bands
 
 
 # ------------------------------------------------------------------ POTCAR
@@ -235,10 +237,6 @@ class PawProjector:
         kpoint = np.asarray(kpoint, dtype=float)
         qv = (g + kpoint) @ (2 * np.pi * np.linalg.inv(lattice).T)
         qn = np.linalg.norm(qv, axis=1)
-        c = np.asarray(coeffs, dtype=np.complex128)
-        if storage == W.GAM:
-            c = c.copy()
-            c[:, 1:] /= W.GAM_SCALE
         vol = abs(np.linalg.det(lattice))
         ylm = {l: real_ylm(l, qv) for l in {int(l) for ds in self.datasets for l in ds.l}}
         radial = {}
@@ -247,15 +245,24 @@ class PawProjector:
                 raise ValueError(f"{ds.title}: plane waves up to {qn.max():.2f} A^-1, beyond its projector table")
             for i, l in enumerate(ds.l):
                 radial[(s, i)] = self._splines[s][i](qn) * ((-1j) ** int(l)) / np.sqrt(vol)
-        out = np.empty((c.shape[0], self.nproj), dtype=np.complex128)
-        for (s, pos), (start, stop, _) in zip(self.atoms, self.blocks):
-            phase = np.exp(-2j * np.pi * ((g + kpoint) @ pos))
-            beta = np.array([radial[(s, i)] * ylm[l][m] * phase for i, l, m in self.datasets[s].channels()])
-            if storage == W.GAM:  # psi(-G) = psi(G)^*, <-G|p> = <G|p>^*: the two halves give 2 Re
-                out[:, start:stop] = (np.outer(c[:, 0], beta[:, 0].conj())
-                                      + 2 * np.real(c[:, 1:] @ beta[:, 1:].T.conj()))
-            else:
-                out[:, start:stop] = c @ beta.T.conj()
+        out = np.empty((coeffs.shape[0], self.nproj), dtype=np.complex128)
+        kg = g + kpoint
+        groups = [(a, min(a + ATOM_GROUP, len(self.atoms))) for a in range(0, len(self.atoms), ATOM_GROUP)]
+        for r in range(0, coeffs.shape[0], BLOCK):  # each block of bands converted to complex128 once
+            c = np.asarray(coeffs[r:r + BLOCK], dtype=np.complex128)
+            for a0, a1 in groups:  # several atoms at once: one wide product instead of one per atom
+                beta = np.concatenate([
+                    np.array([radial[(s, i)] * ylm[l][m] for i, l, m in self.datasets[s].channels()])
+                    * np.exp(-2j * np.pi * (kg @ pos)) for s, pos in self.atoms[a0:a1]])
+                start, stop = self.blocks[a0][0], self.blocks[a1 - 1][1]
+                if storage == W.GAM:
+                    # stored c_G (G != 0) are sqrt(2) psi(G); psi(-G) = psi(G)^*, <-G|p> = <G|p>^*, so
+                    # <p|psi> = psi(0) b_0^* + 2 Re sum_G psi(G) b_G^* = Re(c . w^*) + i Im(c_0 b_0^*), w = (b_0, sqrt(2) b_G)
+                    g0 = np.outer(c[:, 0], beta[:, 0].conj())
+                    beta[:, 1:] *= W.GAM_SCALE
+                    out[r:r + BLOCK, start:stop] = np.real(c @ beta.T.conj()) + 1j * g0.imag
+                else:
+                    out[r:r + BLOCK, start:stop] = c @ beta.T.conj()
         return out
 
     def augmentation(self, pa: np.ndarray, pb: np.ndarray) -> np.ndarray:
@@ -268,7 +275,13 @@ class PawProjector:
 
 
 def _pw_inner(a: np.ndarray, b: np.ndarray, storage: str) -> np.ndarray:
-    return W._inner(np.asarray(a, np.complex128), np.asarray(b, np.complex128), storage)
+    """Plane-wave overlaps <a_i|b_j>, in complex128 blocks of BLOCK bands (the inputs may stay complex64)."""
+    out = np.empty((a.shape[0], b.shape[0]), dtype=np.float64 if storage == W.GAM else np.complex128)
+    for j in range(0, b.shape[0], BLOCK):
+        bj = np.asarray(b[j:j + BLOCK], np.complex128)
+        for i in range(0, a.shape[0], BLOCK):
+            out[i:i + BLOCK, j:j + BLOCK] = W._inner(np.asarray(a[i:i + BLOCK], np.complex128), bj, storage)
+    return out
 
 
 def paw_overlap(path: str | Path, projector: PawProjector, spin_a: int, bands_a, spin_b: int, bands_b,
