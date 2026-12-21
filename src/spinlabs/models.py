@@ -1116,20 +1116,29 @@ def _decode_order_dict(value: Any, data: Any) -> dict:
 
 
 # Scaling applied to UO (unpaired orbitals, ZFS_UO) tensors to correct the
-# defect-band approximation. The factor depends on the defect's spin S, which the
-# parser reads from NUPDOWN (S = NUPDOWN / 2) in the runs' input/INCAR. The parser
-# applies it at intake and stores spin_correction_applied=True; legacy npz files
-# (unscaled, flag=False) are scaled by RawZFSData.load once on load.
-SPIN_CORRECTION_SCALES = {1.0: 3 / 2, 1.5: 2 / 3}
+# defect-band approximation: D_zz(FD) / D_zz(UO) of the defect's ground state, the
+# full-decontamination tensor (ZFS_full) over the UO one (fd_spin_correction_scale;
+# spinlabs.zfs_calc.uo_spin_correction finds the runs). The parser applies it at
+# intake, records it (spin_correction_factor, spin_correction_source) and stores
+# spin_correction_applied=True; legacy npz files (unscaled, flag=False) are scaled
+# by RawZFSData.load once on load.
+# Defaults for defects without a full-decontamination ground state, by spin S
+# (NUPDOWN / 2): only S = 1, the NV ratio. Other spins have no confirmed default.
+SPIN_CORRECTION_SCALES = {1.0: 3 / 2}
 # Factor for data without a recorded spin: everything packaged before the spin was
 # read from NUPDOWN is S = 1 (NV, ClV, the divacancy).
 SPIN_CORRECTION_SCALE = SPIN_CORRECTION_SCALES[1.0]
+# What spin_correction_source says for a factor that is one of these defaults
+DEFAULT_CORRECTION_SOURCE = "default"
+# The S = 3/2 default (2/3) that earlier packages were scaled with; never applied now
+RETIRED_SPIN_CORRECTION_SCALES = {1.5: 2 / 3}
 
 
 def spin_correction_scale(spin: Optional[float]) -> float:
-    """Defect-band-approx correction factor for spin S (3/2 for S = 1, 2/3 for S = 3/2).
+    """Default defect-band-approx correction factor for spin S: 3/2 for S = 1.
 
-    ``None`` (no spin recorded) gives the S = 1 factor; any other spin raises.
+    ``None`` (no spin recorded) gives the S = 1 factor. Any other spin raises: its factor
+    has to come from the defect's full-decontamination ground state (fd_spin_correction_scale).
     """
     if spin is None:
         return SPIN_CORRECTION_SCALE
@@ -1137,9 +1146,45 @@ def spin_correction_scale(spin: Optional[float]) -> float:
         if np.isclose(float(spin), known):
             return scale
     raise ValueError(
-        f"no defect-band spin correction known for S = {float(spin):g} "
-        f"(known: {', '.join(f'S = {k:g}' for k in SPIN_CORRECTION_SCALES)})"
+        f"no default defect-band spin correction for S = {float(spin):g} "
+        f"(defaults: {', '.join(f'S = {k:g}' for k in SPIN_CORRECTION_SCALES)}): the factor "
+        "D_zz(FD) / D_zz(UO) needs the defect's full-decontamination ground state, <defect>/ZFS_full/ms_*"
     )
+
+
+def fd_spin_correction_scale(fd: ZFSTensor, uo: ZFSTensor) -> float:
+    """The defect-band-approx correction factor D_zz(FD) / D_zz(UO) of a defect's ground state.
+
+    ``fd`` the full-decontamination tensor, ``uo`` the UO tensor as VASP reports it (uncorrected);
+    D_zz the principal value of largest magnitude of each. Raises if the two have opposite signs
+    or the UO one is zero.
+    """
+    fd_zz = fd.to_unit("MHz").principal_components()[2]
+    uo_zz = uo.to_unit("MHz").principal_components()[2]
+    if np.isclose(uo_zz, 0.0) or fd_zz / uo_zz <= 0:
+        raise ValueError(f"no spin correction from D_zz(FD) = {fd_zz:g} MHz and D_zz(UO) = {uo_zz:g} MHz")
+    return float(fd_zz / uo_zz)
+
+
+def _recorded_correction(fields: dict, scaled_before: bool) -> tuple[Optional[float], Optional[str]]:
+    """(factor, source) of one package's UO correction: the recorded one, else the default it got or gets.
+
+    A package scaled before the factor was recorded (``scaled_before``) got the default of its spin then,
+    the retired S = 3/2 one included; an unscaled one gets today's default (spin_correction_scale).
+    """
+    factor, source = fields.get("spin_correction_factor"), fields.get("spin_correction_source")
+    if factor is not None:
+        return float(factor), source
+    spin = fields.get("spin")
+    if scaled_before and spin is not None:
+        for known, scale in RETIRED_SPIN_CORRECTION_SCALES.items():
+            if np.isclose(float(spin), known):
+                LOGGER.warning(
+                    f"UO data of S = {float(spin):g} scaled by the retired default x{scale:.4g}: repackage it "
+                    "with the defect's full-decontamination ground state (ZFS_full) for D_zz(FD) / D_zz(UO)"
+                )
+                return scale, f"retired S = {float(spin):g} default"
+    return spin_correction_scale(spin), DEFAULT_CORRECTION_SOURCE
 
 
 def apply_spin_correction(tensor: ZFSTensor, scale: float = SPIN_CORRECTION_SCALE) -> ZFSTensor:
@@ -1255,9 +1300,13 @@ class RawZFSData:
     pert_scale: float
     calc_method: Optional[str] = None
     spin_correction_applied: bool = False
-    # Defect spin S from NUPDOWN (S = NUPDOWN / 2); sets the defect-band correction
+    # Defect spin S from NUPDOWN (S = NUPDOWN / 2); sets the default defect-band correction
     # factor (spin_correction_scale). None for data packaged before it was recorded.
     spin: Optional[float] = None
+    # The UO factor (D_zz(FD) / D_zz(UO), or a default) and where it came from: the FD ground
+    # state's folder or DEFAULT_CORRECTION_SOURCE. None for AO data and older packages.
+    spin_correction_factor: Optional[float] = None
+    spin_correction_source: Optional[str] = None
     # False for runs displaced by Q * e instead of Q * e / sqrt(m) (before mass
     # weighting was added); the couplings then rescale q, see PhononSpectrum.get_phonon_pert.
     mass_weighted: bool = True
@@ -1429,6 +1478,12 @@ class RawZFSData:
         if self.spin is not None and other.spin is not None and not np.isclose(self.spin, other.spin):
             raise ValueError(f"Cannot combine RawZFSData: spin mismatch (S = {self.spin:g} != {other.spin:g}).")
         merged_spin = self.spin if self.spin is not None else other.spin
+        factors = (self.spin_correction_factor, other.spin_correction_factor)
+        if None not in factors and not np.isclose(*factors):
+            raise ValueError(
+                f"Cannot combine RawZFSData: spin-correction factor mismatch (x{factors[0]:.4g} != x{factors[1]:.4g})."
+            )
+        first_known = self if self.spin_correction_factor is not None else other
 
         if self.displacement_convention != other.displacement_convention:
             raise ValueError(
@@ -1464,6 +1519,8 @@ class RawZFSData:
             calc_method=merged_method,
             spin_correction_applied=merged_correction,
             spin=merged_spin,
+            spin_correction_factor=first_known.spin_correction_factor,
+            spin_correction_source=first_known.spin_correction_source,
             mass_weighted=self.mass_weighted,
             displacement=self.displacement,
             aligned=self.aligned if self.aligned is not None else other.aligned,
@@ -1532,6 +1589,8 @@ class RawZFSData:
             calc_method=self.calc_method,
             spin_correction_applied=self.spin_correction_applied,
             spin=self.spin,
+            spin_correction_factor=self.spin_correction_factor,
+            spin_correction_source=self.spin_correction_source,
             mass_weighted=self.mass_weighted,
             displacement=self.displacement,
             aligned=self.aligned,
@@ -1608,6 +1667,8 @@ class RawZFSData:
         FieldSpec("calc_method", "str", optional=True, decode=_decode_calc_method),
         FieldSpec("spin_correction_applied", "bool", optional=True),
         FieldSpec("spin", "float", optional=True),
+        FieldSpec("spin_correction_factor", "float", optional=True),
+        FieldSpec("spin_correction_source", "str", optional=True),
         FieldSpec("mass_weighted", "bool", optional=True),
         FieldSpec("displacement", "str", optional=True),
         FieldSpec("aligned", "bool", optional=True),
@@ -1675,9 +1736,9 @@ class RawZFSData:
         """
         Loads RawZFSData from one or more .npz files.
         Maintains backward compatibility with legacy keys (zfs_tensors, zfs_tensors_2d, zfs_relaxed).
-        If apply_corrections is True (default), UO tensors are scaled by the
-        factor of their spin (spin_correction_scale) exactly once on load; files already
-        carrying the correction are skipped.
+        If apply_corrections is True (default), UO tensors are scaled exactly once on load by
+        their recorded factor, else the default of their spin (spin_correction_scale); files
+        already carrying the correction are skipped.
 
         A full-decontamination set loads as one dataset: given its folder (what the registry
         returns for it), or its per-sublevel files, the files are grouped by their spin_sublevel
@@ -1705,12 +1766,18 @@ class RawZFSData:
         # a corrected file could be scaled again, an uncorrected one missed.
         def _per_file(npz: np.lib.npyio.NpzFile, strict: bool) -> tuple[dict, bool]:
             fields = _fields_from_npz(npz, cls, cls.SCHEMA, strict=strict)
+            uo = spin_corrected(fields.get("calc_method"))
             if fields.get("spin_correction_applied"):
                 fields["spin_correction_applied"] = True
+                if uo:
+                    factor, source = _recorded_correction(fields, scaled_before=True)
+                    fields["spin_correction_factor"], fields["spin_correction_source"] = factor, source
                 return fields, False
             fields["spin_correction_applied"] = False
-            if not apply_corrections or not spin_corrected(fields.get("calc_method")):
+            if not apply_corrections or not uo:
                 return fields, False
+            factor, source = _recorded_correction(fields, scaled_before=False)
+            fields["spin_correction_factor"], fields["spin_correction_source"] = factor, source
             scaled = _scale_correction_fields(
                 {
                     "ground_state_zfs": fields.get("ground_state_zfs"),
@@ -1718,7 +1785,7 @@ class RawZFSData:
                     "second_order": fields.get("second_order"),
                     "first_order_minus": fields.get("first_order_minus"),
                 },
-                spin_correction_scale(fields.get("spin")),
+                factor,
             )
             fields.update(scaled)
             fields["spin_correction_applied"] = True
@@ -1754,6 +1821,11 @@ class RawZFSData:
         sublevels = {f.get("spin_sublevel") for f in scaled_fields}
         if len(sublevels) > 1:
             raise ValueError(f"Cannot load files of different spin sublevels together: {sorted(map(str, sublevels))}")
+        factors = {round(float(f["spin_correction_factor"]), 12) for f in scaled_fields
+                   if f.get("spin_correction_factor") is not None}
+        if len(factors) > 1:
+            raise ValueError(f"Cannot load files with different spin-correction factors together: {sorted(factors)}")
+        corrected = next((f for f in scaled_fields if f.get("spin_correction_factor") is not None), {})
         functionals = {normalize_functional(f.get("functional")) for f in scaled_fields}
         if len(functionals) > 1:
             raise ValueError("Cannot load PBE and HSE06 perturbation files together")
@@ -1773,6 +1845,8 @@ class RawZFSData:
             # apply_corrections=False), never report the merge as corrected.
             spin_correction_applied=all(f.get("spin_correction_applied") for f in scaled_fields),
             spin=_merged_spin([f.get("spin") for f in scaled_fields], paths),
+            spin_correction_factor=corrected.get("spin_correction_factor"),
+            spin_correction_source=corrected.get("spin_correction_source"),
             mass_weighted=convention != "unweighted",
             displacement=convention,
             aligned=aligned,
@@ -1789,8 +1863,8 @@ class RawZFSData:
             obj.vasp_settings = _merge_vasp_settings(obj.vasp_settings, fields.get("vasp_settings"))
         for p, (fields, scaled_now) in zip(paths, scaled_pairs):
             if apply_corrections and scaled_now:
-                scale = spin_correction_scale(fields.get("spin"))
-                LOGGER.info(f"applied spin correction (UO, x{scale:.4g}): {p}")
+                LOGGER.info(f"applied spin correction (UO, x{fields['spin_correction_factor']:.4g}, "
+                            f"{fields['spin_correction_source']}): {p}")
         return obj.to_unit("J")
 
     @classmethod
@@ -1862,7 +1936,8 @@ class RawZFSData:
         )
 
     def _apply_spin_correction(self) -> None:
-        """Scales UO tensors by the factor of ``self.spin`` exactly once.
+        """Scales UO tensors exactly once, by ``self.spin_correction_factor`` (D_zz(FD) / D_zz(UO), set
+        by the parser) or, when that is None, the default of ``self.spin`` (spin_correction_scale).
 
         npz files written before the correction moved into the loader/parser
         store unscaled tensors and carry spin_correction_applied=False; they
@@ -1881,14 +1956,17 @@ class RawZFSData:
                 "second_order": self.second_order,
                 "first_order_minus": self.first_order_minus,
             },
-            scale := spin_correction_scale(self.spin),
+            scale := (self.spin_correction_factor if self.spin_correction_factor is not None
+                      else spin_correction_scale(self.spin)),
         )
+        if self.spin_correction_factor is None:
+            self.spin_correction_factor, self.spin_correction_source = scale, DEFAULT_CORRECTION_SOURCE
         self.ground_state_zfs = scaled["ground_state_zfs"]
         self.first_order = scaled["first_order"]
         self.second_order = scaled["second_order"]
         self.first_order_minus = scaled["first_order_minus"]
         self.spin_correction_applied = True
-        LOGGER.info(f"applied spin correction (UO, S = {self.spin}, x{scale:.4g})")
+        LOGGER.info(f"applied spin correction (UO, S = {self.spin}, x{scale:.4g}, {self.spin_correction_source})")
 
 
 @dataclass

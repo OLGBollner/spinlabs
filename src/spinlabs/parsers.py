@@ -637,13 +637,22 @@ def parse_zfs_simulation_dataset(
     # The runs' input/INCAR fixes the spin (S = NUPDOWN / 2), which sets the
     # defect-band correction factor; the ground-state ZFS run is the fallback.
     spin, spin_source = defect_spin(search_path / "input", relaxed_outcar.parent)
-    if spin is None:
-        if spin_corrected(calc_method):
+    correction = None
+    if spin_corrected(calc_method):
+        # the factor D_zz(FD) / D_zz(UO) from the full-decontamination ground state beside ZFS_UO,
+        # else the spin's default (S = 1 only)
+        from spinlabs.zfs_calc import uo_spin_correction
+
+        correction = uo_spin_correction(defect_folder, ground_state_zfs, spin, hse=hse)
+        if correction.fd is None and spin is None:
             LOGGER.warning(
                 f"{sim_path}: no NUPDOWN in {search_path / 'input' / 'INCAR'} or {relaxed_outcar.parent}; "
                 "spin correction assumes S = 1 (x3/2)"
             )
-    else:
+        elif correction.fd is not None:
+            LOGGER.info(f"spin correction x{correction.scale:.4g} = D_zz(FD) / D_zz(UO), FD from {correction.source}")
+        spin = correction.spin
+    if spin_source is not None:
         LOGGER.debug(f"spin S = {spin:g} from NUPDOWN in {spin_source}")
     first_order = {}
     second_order = {}
@@ -666,6 +675,8 @@ def parse_zfs_simulation_dataset(
         pert_scale=pert_scale,
         calc_method=calc_method,
         spin=spin,
+        spin_correction_factor=correction.scale if correction else None,
+        spin_correction_source=correction.source if correction else None,
         ground_state_zfs=ground_state_zfs,
         order=order,
         first_order=first_order,

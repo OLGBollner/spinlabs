@@ -30,14 +30,51 @@ def test_ao_is_the_outcar_tensor_as_vasp_reports_it(tmp_path):
     assert result.tensor.D == pytest.approx(3000.0) and result.tensor.E == pytest.approx(0.0, abs=1e-9)
 
 
-@pytest.mark.parametrize("nupdown, scale", [(2, 3 / 2), (3, 2 / 3)])
-def test_uo_takes_the_defect_band_spin_correction_of_its_spin(tmp_path, nupdown, scale):
-    folder = _outcar(tmp_path / "run", (-100.0, -100.0, 200.0), nupdown=nupdown)
+def test_uo_without_fd_ground_state_takes_the_spin_one_default(tmp_path):
+    folder = _outcar(tmp_path / "run", (-100.0, -100.0, 200.0), nupdown=2)
     result = compute_zfs(folder, "unpaired")
-    assert result.method == "UO" and result.spin == nupdown / 2
-    assert result.tensor.D == pytest.approx(300.0 * scale)
+    assert result.method == "UO" and result.spin == 1.0
+    assert result.tensor.D == pytest.approx(300.0 * 3 / 2)
     assert result.parts["OUTCAR"].D == pytest.approx(300.0)  # as reported
-    assert any(f"x{scale:.4g}" in note for note in result.notes)
+    assert any("x1.5 (default" in note for note in result.notes)
+
+
+def test_uo_of_another_spin_needs_the_fd_ground_state(tmp_path):
+    folder = _outcar(tmp_path / "run", (-100.0, -100.0, 200.0), nupdown=3)
+    with pytest.raises(ValueError, match="no default defect-band spin correction for S = 1.5"):
+        compute_zfs(folder, "unpaired")
+
+
+def _fd_spin_three_halves(defect):
+    """ZFS_full of S = 3/2 decontaminating to D_zz = 400 MHz: (1.5 * 400 - mean(-400) / 2) / 2."""
+    _outcar(defect / "ZFS_full" / "ms_1.5", (-200.0, -200.0, 400.0))
+    for band in (510, 511, 512):
+        _outcar(defect / "ZFS_full" / f"ms_0.5_{band}", (200.0, 200.0, -400.0))
+
+
+@pytest.mark.parametrize("uo_name, fd_name", [("ZFS_UO", "ZFS_full"), ("ZFS_UO_HSE", "ZFS_FD_HSE")])
+def test_uo_takes_the_ratio_of_the_fd_ground_state_beside_it(tmp_path, uo_name, fd_name):
+    defect = tmp_path / "V_Si_576"
+    folder = _outcar(defect / uo_name, (-100.0, -100.0, 200.0), nupdown=3)
+    _fd_spin_three_halves(defect)
+    if fd_name != "ZFS_full":
+        (defect / "ZFS_full").rename(defect / fd_name)
+    result = compute_zfs(folder)
+    assert result.method == "UO" and result.spin == 1.5
+    assert result.tensor.matrix[2, 2] == pytest.approx(400.0)  # x2 = 400 / 200
+    assert fd_name in result.parts
+    assert any("x2 = D_zz(FD) / D_zz(UO)" in note for note in result.notes)
+
+
+def test_fd_ratio_is_of_the_principal_d_zz(tmp_path):
+    from spinlabs.models import ZFSTensor, fd_spin_correction_scale
+
+    rot = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])  # z of the defect along the cell's x
+    uo = ZFSTensor(matrix=rot @ np.diag([-90.0, -110.0, 200.0]) @ rot.T, unit="MHz")
+    fd = ZFSTensor(matrix=np.diag([-150.0, -150.0, 300.0]), unit="MHz")
+    assert fd_spin_correction_scale(fd, uo) == pytest.approx(1.5)
+    with pytest.raises(ValueError, match="no spin correction"):
+        fd_spin_correction_scale(ZFSTensor(matrix=-fd.matrix, unit="MHz"), uo)
 
 
 def test_full_decont_combines_its_sublevels(tmp_path):
