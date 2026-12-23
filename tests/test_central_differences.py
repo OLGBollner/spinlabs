@@ -234,6 +234,70 @@ def test_package_central_skips_a_step_without_its_minus_tree(tmp_path, monkeypat
     assert not list((tmp_path / "data").rglob("*.npz"))
 
 
+def _package_mode_args(tmp_path, differences, defects=("NV_512",)):
+    return argparse.Namespace(
+        defect_folder=[tmp_path / d for d in defects], orders="first,second", pert=None, method=["all"],
+        output_root=tmp_path / "data", scan=False, yes=True, differences=differences,
+    )
+
+
+def _parsed_calls(parse):
+    return sorted("/".join(Path(c.kwargs["sim_folder"]).parts[-3:]) for c in parse.call_args_list)
+
+
+def test_package_auto_detects_the_scheme_per_step(tmp_path, monkeypatch, caplog):
+    """auto: pert 0.05 has its -Q tree (central, its second order left out), pert 0.1 has none (forward)."""
+    from spinlabs.cli.package import _run
+
+    monkeypatch.setattr("spinlabs.registry.REGISTRY_PATH", tmp_path / "registry.db")
+    _folders(tmp_path, ("first_order", "0.05"), ("first_order", "-0.05"), ("second_order", "0.05"),
+             ("first_order", "0.1"), ("second_order", "0.1"))
+    with patch("spinlabs.cli.package.parse_zfs_simulation_dataset", side_effect=_parsed) as parse:
+        with caplog.at_level("INFO", logger="spinlabs"):
+            _run(_package_mode_args(tmp_path, "auto"))
+    assert _parsed_calls(parse) == ["NV_512/first_order/pert_-0.05", "NV_512/first_order/pert_0.05",
+                                    "NV_512/first_order/pert_0.1", "NV_512/second_order/pert_0.1"]
+    assert "pert 0.05: central (with its -Q tree) differences (its second-order tree is not packaged)" in caplog.text
+    assert "pert 0.1: forward differences" in caplog.text
+    saved = {p.parts[-4]: p.name for p in (tmp_path / "data").rglob("*.npz")}
+    assert saved["pert_0.05"].endswith("_central.npz") and not saved["pert_0.1"].endswith("_central.npz")
+    assert "pert_-0.05" not in saved  # the -Q runs are the partner of 0.05, not a dataset of their own
+
+
+def test_package_auto_per_defect_folder(tmp_path, monkeypatch):
+    from spinlabs.cli.package import _run
+
+    monkeypatch.setattr("spinlabs.registry.REGISTRY_PATH", tmp_path / "registry.db")
+    _folders(tmp_path, ("first_order", "0.05"), ("first_order", "-0.05"))
+    other = tmp_path / "ClV_512" / "first_order" / "pert_0.05" / "all_bands" / "OUTCAR"
+    other.parent.mkdir(parents=True)
+    other.touch()
+    with patch("spinlabs.cli.package.parse_zfs_simulation_dataset", side_effect=_parsed):
+        _run(_package_mode_args(tmp_path, "auto", defects=("NV_512", "ClV_512")))
+    saved = {p.parts[-5]: p.name for p in (tmp_path / "data").rglob("*.npz")}
+    assert saved["NV_512"].endswith("_central.npz") and not saved["ClV_512"].endswith("_central.npz")
+
+
+def test_package_forward_ignores_the_minus_tree(tmp_path, monkeypatch):
+    from spinlabs.cli.package import _run
+
+    monkeypatch.setattr("spinlabs.registry.REGISTRY_PATH", tmp_path / "registry.db")
+    _folders(tmp_path, ("first_order", "0.05"), ("first_order", "-0.05"), ("second_order", "0.05"))
+    with patch("spinlabs.cli.package.parse_zfs_simulation_dataset", side_effect=_parsed):
+        _run(_package_mode_args(tmp_path, "forward"))
+    assert not [p for p in (tmp_path / "data").rglob("*_central.npz")]
+
+
+def test_package_cli_differences_flags():
+    from spinlabs.cli.package import build_package_parser
+
+    parser = argparse.ArgumentParser()
+    build_package_parser(parser)
+    assert parser.parse_args(["--defect-folder", "x"]).differences == "auto"
+    assert parser.parse_args(["--defect-folder", "x", "--central"]).differences == "central"
+    assert parser.parse_args(["--defect-folder", "x", "--differences", "forward"]).differences == "forward"
+
+
 # ---- modes with frequency <= 0 (acoustic) ----
 
 def _spectrum_with_acoustic():

@@ -266,3 +266,18 @@ def test_a_convergence_set_loads_decontaminated(tmp_path):
     gs = (OFFSET["ms_1"] - (OFFSET["ms_0_3"] + OFFSET["ms_0_4"]) / 2) / 2
     assert conv.q0[2, 2] == pytest.approx(gs) and sorted(conv.perts) == [-STEP, 0.0, STEP]
     assert column_title(folder) == "NV_64 full decont"
+
+
+def test_package_auto_packages_a_decont_step_with_its_minus_tree_as_central(tmp_path):
+    import shutil
+
+    defect, modes = _defect(tmp_path)
+    first = defect / "first_order"
+    shutil.copytree(first / f"pert_{STEP}", first / f"pert_-{STEP}")  # the -Q runs (same tensors will do)
+    _run(_args(tmp_path, defect))  # no --differences: auto
+    folder = tmp_path / "data" / "NV_64" / f"pert_{STEP:g}" / "full_decont" / DAY
+    assert sorted(p.name for p in folder.iterdir()) == [
+        f"NV_64_raw_zfs_data_full_decont_{lv}_central.npz" for lv in SUBLEVELS]
+    for raw in load_sublevel_set(folder).values():
+        assert raw.is_central and not raw.second_order
+        assert sorted(raw.first_order_minus) == [m - 1 for m in modes]
