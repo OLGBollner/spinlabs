@@ -47,6 +47,12 @@ def build_init_parser(subparsers) -> None:
     zfs.add_argument("--max-hours", type=float, default=None, help="cap on the job's time limit in hours")
     zfs.add_argument("--force", action="store_true", help="refill a folder that was already filled")
     zfs.add_argument(
+        "--set", nargs="+", default=None, metavar="TAG=VALUE",
+        help="INCAR tags for the ground-state run, e.g. --set NCORE=8 NSIM=4; set before NBANDS is fitted to the "
+        "job's band groups, so DOCCUP/DOCCDO and the spin sublevels' FERWE/FERDO follow. The tags spinlabs update "
+        "allows (accuracy, convergence, parallelization); they win over --hse's. The trees copy them",
+    )
+    zfs.add_argument(
         "--hse", action="store_true",
         help=f"HSE06: fill {_AO.hse_ground_state}, {_UO.hse_ground_state} or {_FD.hse_ground_state} instead (beside "
         "the PBE folder) with the "
@@ -176,8 +182,14 @@ def _run_zfs(args: argparse.Namespace) -> None:
 
     if not args.relax.is_dir():
         raise SystemExit(f"error: not a folder: {args.relax}")
+    from spinlabs.vasp.incar_update import parse_settings
+
+    try:
+        settings = parse_settings(args.set) if args.set else None
+    except ValueError as error:
+        raise SystemExit(f"error: --set: {error}")
     failures = init_zfs(args.relax, args.method, vasp_binary=args.vasp_binary, max_hours=args.max_hours,
-                        force=args.force, hse=args.hse)
+                        force=args.force, hse=args.hse, settings=settings)
     if failures:
         raise SystemExit("error: " + "; ".join(failures))
 

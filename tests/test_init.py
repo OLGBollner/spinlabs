@@ -257,3 +257,45 @@ def test_trees_of_an_hse_ground_state_keep_their_wavecar(tmp_path):
         assert _tag((tree / "run_perturbation_first_order.sh").read_text(), "KEEP_WAVECAR") == keep, basis
     hse = (defect / "first_order" / "pert_0.05" / "AO" / "input" / "INCAR").read_text()
     assert _tag(hse, "LHFCALC") == ".TRUE." and _tag(hse, "ICHARG") == "1"  # from the CHGCAR, as PBE runs
+
+
+def test_zfs_settings_set_before_nbands_is_fitted(tmp_path):
+    """--set NCORE = 4: 64 band groups on the template's 256 ranks, so NBANDS goes 6 -> 64 and the occupations
+    (DOCCUP/DOCCDO of the SCF, FERWE/FERDO of each spin sublevel) list 64 bands."""
+    from spinlabs.vasp.occupations import expand_occupations, nbands_problems
+
+    out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
+    assert init_zfs(_relaxed(out), "decont", settings={"NCORE": "4", "NSIM": "8"}) == []
+    full = out / "ZFS_full"
+    scf = (full / "INCAR").read_text()
+    assert (_tag(scf, "NCORE"), _tag(scf, "NSIM"), _tag(scf, "NBANDS")) == ("4", "8", "64")
+    assert scf.count("NCORE") == 1  # replaced in place, not appended twice
+    assert nbands_problems(scf, 256) == []
+    for level in ("ms_1", "ms_0_4", "ms_0_5"):
+        incar = (full / level / "INCAR").read_text()
+        assert _tag(incar, "NCORE") == "4" and nbands_problems(incar, 256) == [], level
+        assert len(expand_occupations(_tag(incar, "FERWE"))) == 64, level
+
+
+def test_zfs_settings_win_over_hse(tmp_path):
+    out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
+    assert init_zfs(_relaxed(out), "all", hse=True, settings={"NCORE": "2"}) == []
+    incar = (out / "ZFS_AO_HSE" / "INCAR").read_text()
+    assert _tag(incar, "LHFCALC") == ".TRUE." and _tag(incar, "NCORE") == "2" and _tag(incar, "NBANDS") == "128"
+
+
+def test_zfs_settings_refuse_kpar_above_one(tmp_path):
+    out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
+    failures = init_zfs(_relaxed(out), "all", settings={"KPAR": "2"})
+    assert any("KPAR must be 1" in f for f in failures)
+
+
+def test_cli_zfs_set(tmp_path):
+    out = init_tree("NV_8", _inputs(tmp_path), parent=tmp_path)
+    main(["init", "zfs", str(_relaxed(out)), "--method", "unpaired", "--set", "ncore=4", "EDIFF=1e-8"])
+    incar = (out / "ZFS_UO" / "INCAR").read_text()
+    assert (_tag(incar, "NCORE"), _tag(incar, "EDIFF"), _tag(incar, "NBANDS")) == ("4", "1e-8", "64")
+    assert _tag(incar, "DOCCUP") == "3*0.0 2*1.0 59*0.0"
+    for bad in ("NBANDS=128", "ISMEAR=-2", "NCORE"):
+        with pytest.raises(SystemExit, match="--set"):
+            main(["init", "zfs", str(_relaxed(out)), "--method", "unpaired", "--force", "--set", bad])

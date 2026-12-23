@@ -112,21 +112,27 @@ def plan_updates(root: str | Path, settings: dict[str, str], skip_done: bool = F
     return changes
 
 
-def apply_updates(changes: list[IncarChange]) -> list[Path]:
-    """Write the changes (replace where set, append where missing); returns the INCARs written."""
+def with_settings(text: str, settings: dict[str, str]) -> str:
+    """INCAR text with each tag of ``settings`` set: replaced where it is set (trees.replace_tag, inline
+    comments kept), appended where it is missing."""
     from spinlabs.vasp.trees import replace_tag
 
+    for tag, value in settings.items():
+        if _value(text, tag) is None:
+            text = text.rstrip("\n") + f"\n{tag} = {value}\n"
+        else:
+            text = replace_tag(text, tag, value)
+    return text
+
+
+def apply_updates(changes: list[IncarChange]) -> list[Path]:
+    """Write the changes (replace where set, append where missing); returns the INCARs written."""
     by_path: dict[Path, list[IncarChange]] = {}
     for change in changes:
         by_path.setdefault(change.path, []).append(change)
     for path, items in by_path.items():
         text = path.read_text(errors="replace")
-        for change in items:
-            if change.old is None:
-                text = text.rstrip("\n") + f"\n{change.tag} = {change.new}\n"
-            else:
-                text = replace_tag(text, change.tag, change.new)
-        path.write_text(text)
+        path.write_text(with_settings(text, {change.tag: change.new for change in items}))
     return list(by_path)
 
 

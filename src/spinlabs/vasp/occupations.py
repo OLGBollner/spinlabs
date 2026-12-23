@@ -227,11 +227,13 @@ DOCCDO = {doccdo}
 
 
 def prepare_relax_to_zfs(relax: Path, zfs: Path, unpaired_only: bool = False, ranks: int | None = None,
-                         hse: bool = False) -> list[str]:
+                         hse: bool = False, settings: dict[str, str] | None = None) -> list[str]:
     """Prepare one ZFS run directory from a finished relaxation directory.
 
     ``unpaired_only``: the UO scheme's occupations, only the unpaired orbitals (see patch_incar).
     ``hse``: the HSE06 tags (spinlabs.vasp.hse) in the INCAR, set before NBANDS is fitted (NCORE = 1).
+    ``settings``: INCAR tags to set (incar_update.parse_settings: accuracy and parallelization, e.g. NCORE),
+    after the HSE06 ones and before NBANDS is fitted, so the occupations follow the band groups they give.
     ``ranks``: the MPI ranks the ZFS job runs on. NBANDS (the relaxation's, from its EIGENVAL) is then
     raised to the next multiple of VASP's band groups for that job (nbands_for_ranks, from the INCAR's
     NCORE/KPAR/NPAR), and the occupations list the extra bands as empty; otherwise VASP would change
@@ -312,8 +314,22 @@ def prepare_relax_to_zfs(relax: Path, zfs: Path, unpaired_only: bool = False, ra
 
     from spinlabs.vasp.hse import hse_incar
 
-    def finished(text: str) -> str:  # the HSE tags first: NCORE = 1 sets the band groups NBANDS is fitted to
-        return hse_incar(text) if hse else text
+    from spinlabs.vasp.incar_update import with_settings
+
+    settings = dict(settings or {})
+
+    def finished(text: str) -> str:
+        # the HSE tags, then the user's settings (theirs win): NCORE/NPAR set the band groups NBANDS is fitted to
+        return with_settings(hse_incar(text) if hse else text, settings)
+
+    if settings:
+        LOGGER.info("settings: " + ", ".join(f"{tag} = {value}" for tag, value in settings.items()))
+        if "NCORE" in settings and "NPAR" not in settings and parse_tag(incar_text, "NPAR") is not None:
+            warn(f"the relaxation's INCAR sets NPAR = {parse_tag(incar_text, 'NPAR')}, which VASP uses over "
+                 f"NCORE = {settings['NCORE']}; set NPAR too to change the band groups")
+        kpar = settings.get("KPAR")
+        if kpar is not None and int(float(kpar)) != 1:
+            fail(f"KPAR = {kpar}: the ZFS runs are Gamma-only (one k-point), so KPAR must be 1")
 
     incar = finished(patch_incar(incar_text, n_up, n_dn, nbands, unp_up, unp_dn, unpaired_only=unpaired_only))
     if ranks:
@@ -336,6 +352,7 @@ def prepare_relax_to_zfs(relax: Path, zfs: Path, unpaired_only: bool = False, ra
         f"wrote INCAR with NUPDOWN={n_up - n_dn}, DOCCUP={parse_tag(incar, 'DOCCUP')}, "
         f"DOCCDO={parse_tag(incar, 'DOCCDO')}" + (" (unpaired orbitals only)" if unpaired_only else "")
         + (", HSE06 (LHFCALC, NCORE = 1)" if hse else "")
+        + (f", NBANDS = {parse_tag(incar, 'NBANDS')}" if settings else "")
     )
 
     if failures:
