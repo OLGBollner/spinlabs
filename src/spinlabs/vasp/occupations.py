@@ -125,6 +125,34 @@ def occupied_bands_from_eigenval(eigenval: Path) -> tuple[int, int, int, set[int
     return n_up, n_dn, nbands, unpaired_up, unpaired_dn
 
 
+def eigenval_nelect(eigenval: Path) -> float | None:
+    """NELECT as VASP writes it in an EIGENVAL header (line 6: NELECT, NKPTS, NBANDS); None if unreadable."""
+    try:
+        return float(eigenval.read_text().splitlines()[5].split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+# Tetrahedron methods (ISMEAR = -4, -5) need at least 4 k-points; the ZFS runs have one (Gamma)
+TETRAHEDRON_ISMEAR = (-4, -5)
+GAMMA_SIGMA = "0.01"  # SIGMA of the Gaussian smearing that replaces them when the relaxation sets none
+
+
+def gamma_smearing(incar: str) -> tuple[str, str | None]:
+    """``incar`` with a tetrahedron ISMEAR replaced by Gaussian smearing (ISMEAR = 0, the relaxation's SIGMA, else
+    GAMMA_SIGMA), which runs at the Gamma point; the occupations are fixed by DOCCUP/DOCCDO anyway. Returns the
+    INCAR and a note of the change (None when there was nothing to change)."""
+    from spinlabs.vasp.incar_update import with_settings
+
+    ismear = parse_tag(incar, "ISMEAR")
+    if ismear is None or int(float(ismear)) not in TETRAHEDRON_ISMEAR:
+        return incar, None
+    sigma = parse_tag(incar, "SIGMA")
+    out = with_settings(incar, {"ISMEAR": "0"} if sigma is not None else {"ISMEAR": "0", "SIGMA": GAMMA_SIGMA})
+    return out, (f"the relaxation's ISMEAR = {ismear} (tetrahedron) needs at least 4 k-points; the Gamma-only ZFS "
+                 f"run uses ISMEAR = 0, SIGMA = {sigma if sigma is not None else GAMMA_SIGMA}")
+
+
 def kpoint_mesh(text: str) -> tuple[str, list[int], list[float]] | None:
     """(``"Gamma"`` or ``"Monkhorst-Pack"``, divisions, shift) of an automatic-mesh KPOINTS, else None.
 
@@ -180,7 +208,8 @@ def patch_incar(
 
     The occupations (DOCCUP/DOCCDO) are the EIGENVAL ones, the AO scheme. With ``unpaired_only`` (the UO
     scheme) they are 0 everywhere except the unpaired orbitals (``unpaired_up``/``unpaired_dn``, which
-    must be given); NUPDOWN is the same either way. ISMEAR and FERWE/FERDO stay as in the relaxation.
+    must be given); NUPDOWN is the same either way. ISMEAR and FERWE/FERDO stay as in the relaxation
+    (prepare_relax_to_zfs replaces a tetrahedron ISMEAR first: gamma_smearing).
     """
     from spinlabs.vasp.trees import forbid_algo_none
 
@@ -299,10 +328,14 @@ def prepare_relax_to_zfs(relax: Path, zfs: Path, unpaired_only: bool = False, ra
         f"unpaired up {sorted(unp_up)}, down {sorted(unp_dn)}"
     )
 
+    # NELECT: the INCAR's, else the one VASP worked out from the POTCAR (written in the EIGENVAL header)
     nelect = parse_tag(incar_text, "NELECT")
+    nelect = float(nelect) if nelect is not None else eigenval_nelect(relax / "EIGENVAL")
     isp = parse_tag(incar_text, "ISPIN") or "2"
-    if int(isp) == 2 and n_up + n_dn != int(nelect):
-        fail(f"occupied bands {n_up}+{n_dn} = {n_up + n_dn} != NELECT = {nelect}")
+    if nelect is None:
+        warn("no NELECT in the relaxation's INCAR or EIGENVAL: the occupied bands are not checked against it")
+    elif int(isp) == 2 and n_up + n_dn != round(nelect):
+        fail(f"occupied bands {n_up}+{n_dn} = {n_up + n_dn} != NELECT = {nelect:g}")
     if n_up <= n_dn:
         fail(
             f"majority channel not larger than minority ({n_up} <= {n_dn}); "
@@ -331,6 +364,9 @@ def prepare_relax_to_zfs(relax: Path, zfs: Path, unpaired_only: bool = False, ra
         if kpar is not None and int(float(kpar)) != 1:
             fail(f"KPAR = {kpar}: the ZFS runs are Gamma-only (one k-point), so KPAR must be 1")
 
+    incar_text, smearing_note = gamma_smearing(incar_text)
+    if smearing_note:
+        warn(smearing_note)
     incar = finished(patch_incar(incar_text, n_up, n_dn, nbands, unp_up, unp_dn, unpaired_only=unpaired_only))
     if ranks:
         # the band groups of the ZFS INCAR itself (patch_incar drops KPAR, for one)

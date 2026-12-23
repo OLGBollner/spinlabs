@@ -299,3 +299,31 @@ def test_cli_zfs_set(tmp_path):
     for bad in ("NBANDS=128", "ISMEAR=-2", "NCORE"):
         with pytest.raises(SystemExit, match="--set"):
             main(["init", "zfs", str(_relaxed(out)), "--method", "unpaired", "--force", "--set", bad])
+
+
+def test_zfs_from_a_tetrahedron_relaxation_without_nelect(tmp_path):
+    """A k-mesh relaxation with ISMEAR = -5 and no NELECT (neutral: VASP takes it from the POTCAR): the Gamma-only
+    ZFS run gets Gaussian smearing, and the occupied bands are checked against the EIGENVAL's NELECT."""
+    inp = _inputs(tmp_path)
+    (inp / "INCAR").write_text(INCAR.replace("NELECT = 8\n", "").replace("ISMEAR = 0", "ISMEAR = -5  # tetra"))
+    out = init_tree("NV_8", inp, parent=tmp_path)
+    relax = _relaxed(out)
+    (relax / "KPOINTS").write_text("mesh\n0\nGamma\n4 4 6\n0 0 0\n")
+    assert init_zfs(relax, "decont") == []
+    scf = (out / "ZFS_full" / "INCAR").read_text()
+    assert (_tag(scf, "ISMEAR"), _tag(scf, "SIGMA")) == ("0", "0.01") and "ISMEAR = 0  # tetra" in scf
+    assert _tag((out / "ZFS_full" / "ms_0_4" / "INCAR").read_text(), "ISMEAR") == "-2"  # the sublevels' own
+    eigenval = relax / "EIGENVAL"
+    eigenval.write_text(eigenval.read_text().replace(" 8 1 6\n", " 10 1 6\n"))  # 5 + 3 occupied != 10
+    failures = init_zfs(relax, "all")
+    assert any("!= NELECT = 10" in f for f in failures)
+
+
+def test_gamma_smearing_keeps_sigma_and_other_smearing():
+    from spinlabs.vasp.occupations import gamma_smearing
+
+    text, note = gamma_smearing("ISMEAR = -4\nSIGMA = 0.05\n")
+    assert text == "ISMEAR = 0\nSIGMA = 0.05\n" and "ISMEAR = 0, SIGMA = 0.05" in note
+    assert gamma_smearing("ISMEAR = -4\n")[0] == "ISMEAR = 0\nSIGMA = 0.01\n"
+    for unchanged in ("ISMEAR = 0\nSIGMA = 0.05\n", "ISMEAR = -2\n", "ENCUT = 520\n"):
+        assert gamma_smearing(unchanged) == (unchanged, None)
