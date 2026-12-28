@@ -448,3 +448,22 @@ def test_full_spectrum_of_accepts_symmetrization_rounding_but_not_a_rotation_or_
     save_full([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])  # a flipped vector
     with pytest.raises(ValueError, match="different vectors"):
         full_spectrum_of(reduced)
+
+
+def test_full_spectrum_of_takes_the_legacy_phonons_npz_for_an_unaligned_file(tmp_path):
+    """DiV_128: phonon_data_sym252.npz next to phonons.npz, no phonon_data.npz."""
+    full, reduced = _pair(tmp_path)  # phonon_data.npz + phonon_data_sym2.npz, unaligned
+    legacy = full.rename(tmp_path / "phonons.npz")
+    assert full_spectrum_of(reduced) == legacy
+    _spectrum(np.eye(3)[:2]).save(legacy)  # still checked: a phonons.npz of other modes is refused
+    with pytest.raises(ValueError, match="has 2 modes"):
+        full_spectrum_of(reduced)
+    legacy.unlink()
+    with pytest.raises(ValueError, match="phonon_data.npz or phonons.npz"):
+        full_spectrum_of(reduced)
+    # an aligned file never pairs with phonons.npz
+    full_a, reduced_a = _pair(tmp_path / "a", stub="_aligned")
+    full_a.unlink()
+    _spectrum(FULL).save(tmp_path / "a" / "phonons.npz")
+    with pytest.raises(ValueError, match="no full spectrum phonon_data_aligned.npz next"):
+        full_spectrum_of(reduced_a)

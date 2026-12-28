@@ -486,6 +486,10 @@ def tree_phonon(folder: Path) -> Path | None:
     return None
 
 
+# Other names of an unaligned full spectrum (the packager's search, cli.package._PHONON_NAMES, takes them too).
+# Never for an aligned file: its full spectrum is always <stem>_aligned.npz.
+LEGACY_FULL_NAMES = ["phonons.npz"]
+
 # A kept mode matches the full spectrum's when cos(angle) between the two vectors is at least 1 - PAIR_TOL
 # (about 0.8 degrees): symmetrizing a spectrum re-mixes accidentally degenerate modes of different symmetry by
 # ~1e-6 (ClV_576: 1 - cos up to 2e-6, components off by up to 2e-4), while a tree displaced along mirror-aligned
@@ -511,7 +515,8 @@ def full_spectrum_of(phonon: Path) -> Path:
     """The full phonon spectrum (every mode) that belongs to the phonon file a tree displaced along.
 
     A full spectrum is its own. A symmetry-reduced <stem>_sym<n>[_aligned].npz belongs to
-    <stem>[_aligned].npz next to it (spinlabs symmetrize and resolve_sym_phonon write that pair); it
+    <stem>[_aligned].npz next to it (spinlabs symmetrize and resolve_sym_phonon write that pair; an
+    unaligned phonon_data_sym<n>.npz without phonon_data.npz also to phonons.npz, LEGACY_FULL_NAMES); it
     counts only when it has the reduced file's n_full modes and holds each kept vector at the kept
     mode's index (cos >= 1 - PAIR_TOL: the same vector up to symmetrization's rounding), so data displaced
     along aligned vectors is never paired with the original spectrum.
@@ -530,9 +535,13 @@ def full_spectrum_of(phonon: Path) -> Path:
         if reason is not None:
             raise ValueError(f"{phonon} is symmetry-reduced ({reason}) and does not say which full spectrum it is from")
         return phonon
-    full_path = phonon.with_name(_SYM_PART.sub("", phonon.stem, count=1) + phonon.suffix)
-    if full_path == phonon or not full_path.is_file():
-        raise ValueError(f"no full spectrum {full_path.name} next to the symmetry-reduced {phonon}")
+    names = [_SYM_PART.sub("", phonon.stem, count=1) + phonon.suffix]
+    if names[0] == "phonon_data.npz":
+        names += LEGACY_FULL_NAMES  # older trees (DiV_128) keep the unaligned full spectrum as phonons.npz
+    full_path = next((phonon.with_name(n) for n in names if phonon.with_name(n) != phonon
+                      and phonon.with_name(n).is_file()), None)
+    if full_path is None:
+        raise ValueError(f"no full spectrum {' or '.join(names)} next to the symmetry-reduced {phonon}")
     full = parse_phonon_data(full_path)
     n_full = reduced.n_full if reduced.n_full is not None else full.n_modes
     if full.n_modes != n_full:
