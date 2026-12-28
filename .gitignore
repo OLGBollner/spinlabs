@@ -24,3 +24,6 @@ httk-sym/
 figures
 /experimental_data/
 .claude/
+
+# graphify knowledge graph (generated, local)
+graphify-out/
