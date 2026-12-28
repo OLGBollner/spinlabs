@@ -56,11 +56,18 @@ class _Attempt:
 
 def _read_logs(folder: Path) -> dict[str, list[_Attempt]]:
     """Every run label's attempts in folder's SLURM logs."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spinlabs.vasp.settings import READ_THREADS
+
     attempts: dict[str, list[_Attempt]] = {}
-    for log in sorted(Path(folder).glob(LOG_GLOB)):
+    logs = sorted(Path(folder).glob(LOG_GLOB))
+    with ThreadPoolExecutor(max_workers=READ_THREADS) as pool:  # many small files: overlap their latency
+        texts = list(pool.map(lambda log: log.read_text(errors="replace"), logs))
+    for log, text in zip(logs, texts):
         name = _LOG_NAME.search(log.name)
         job = name.group(1) if name else ""
-        lines = log.read_text(errors="replace").splitlines()
+        lines = text.splitlines()
         killed = None
         for line in lines:
             if m := _CANCELLED.search(line):

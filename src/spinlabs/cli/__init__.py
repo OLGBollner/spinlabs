@@ -38,54 +38,45 @@ def add_verbosity_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-q", "--quiet", action="store_true", help="Show only warnings and errors")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    from spinlabs.cli.calc import build_calc_parser
-    from spinlabs.cli.init import build_init_parser
-    from spinlabs.cli.listing import build_list_parser
-    from spinlabs.cli.package import build_package_parser
-    from spinlabs.cli.plotting import build_plot_parser
-    from spinlabs.cli.run import build_run_parser
-    from spinlabs.cli.symmetrize import build_symmetrize_parser
-    from spinlabs.cli.update import build_update_parser
+# The subcommands: (name, help, module, builder, nested). A nested builder takes the subcommand's own subparsers
+# (plot, init, calc); the others take its parser. Modules are imported only for the subcommand being built.
+COMMANDS = (
+    ("plot", "Plotting commands", "plotting", "build_plot_parser", True),
+    ("gui", "Interactive convergence viewer (Tk)", "gui", "build_gui_parser", False),
+    ("run", "Run the end-to-end analysis pipeline", "run", "build_run_parser", False),
+    ("list", "When the latest packaged data and runs were made", "listing", "build_list_parser", False),
+    ("package", "Package (or with --scan, only parse) raw ZFS simulation data into a single .npz", "package",
+     "build_package_parser", False),
+    ("init", "Set up a new defect: its folder tree and ground-state ZFS runs", "init", "build_init_parser", True),
+    ("calc", "Compute results from VASP output: the ZFS of a run folder", "calc", "build_calc_parser", True),
+    ("update", "Set INCAR tags consistently across every run under a folder", "update", "build_update_parser", False),
+    ("symmetrize", "Symmetrize a phonon file (.yaml/.npz) and keep one mode per degenerate set", "symmetrize",
+     "build_symmetrize_parser", False),
+)
+
+
+def build_parser(only: str | None = None) -> argparse.ArgumentParser:
+    """The spinlabs argument parser. With ``only`` (a subcommand name) just that subcommand is built in full and
+    the others are listed by name and help, so a command does not import every other command's modules (spinlabs
+    package used to import matplotlib for spinlabs plot, seconds on a cold file system)."""
+    import importlib
 
     parser = argparse.ArgumentParser(prog="spinlabs", description="SpinLabs command line tools")
     subparsers = parser.add_subparsers(dest="domain", required=True)
-
-    plot_parser = subparsers.add_parser("plot", help="Plotting commands")
-    build_plot_parser(plot_parser.add_subparsers(dest="command", required=True))
-
-    from spinlabs.cli.gui import build_gui_parser
-
-    build_gui_parser(subparsers.add_parser("gui", help="Interactive convergence viewer (Tk)"))
-
-    build_run_parser(subparsers.add_parser("run", help="Run the end-to-end analysis pipeline"))
-
-    build_list_parser(
-        subparsers.add_parser("list", help="When the latest packaged data and runs were made")
-    )
-
-    build_package_parser(subparsers.add_parser("package", help="Package (or with --scan, only parse) raw ZFS simulation data into a single .npz"))
-
-    init_parser = subparsers.add_parser("init", help="Set up a new defect: its folder tree and ground-state ZFS runs")
-    build_init_parser(init_parser.add_subparsers(dest="command", required=True))
-
-    calc_parser = subparsers.add_parser("calc", help="Compute results from VASP output: the ZFS of a run folder")
-    build_calc_parser(calc_parser.add_subparsers(dest="command", required=True))
-
-    build_update_parser(subparsers.add_parser("update", help="Set INCAR tags consistently across every run under a folder"))
-
-    build_symmetrize_parser(
-        subparsers.add_parser(
-            "symmetrize",
-            help="Symmetrize a phonon file (.yaml/.npz) and keep one mode per degenerate set",
-        )
-    )
-
+    for name, help_text, module, builder, nested in COMMANDS:
+        sub = subparsers.add_parser(name, help=help_text)
+        if only is not None and name != only:
+            continue
+        build = getattr(importlib.import_module(f"spinlabs.cli.{module}"), builder)
+        build(sub.add_subparsers(dest="command", required=True) if nested else sub)
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = build_parser()
+    import sys
+
+    first = next((a for a in (sys.argv[1:] if argv is None else argv) if not a.startswith("-")), None)
+    parser = build_parser(first if first in {c[0] for c in COMMANDS} else None)
     args = parser.parse_args(argv)
     # Configure console logging once at the entry point so every subcommand
     # (including ones without their own flags, e.g. `plot`) gets sane levels.

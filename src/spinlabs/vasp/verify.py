@@ -268,10 +268,20 @@ class RunProgress:
 
 def run_progress(folder: Path, expected: list[str]) -> RunProgress:
     """The finished and failed runs among ``expected`` in folder/runs/."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spinlabs.vasp.settings import READ_THREADS
+
     runs = Path(folder) / "runs"
-    done = [r for r in expected if (runs / r / ".done").is_file()]
-    finished = set(done)
-    failed = [r for r in expected if r not in finished and (runs / r / ".attempted").is_file()]
+
+    def marks(r: str) -> tuple[bool, bool]:
+        done = (runs / r / ".done").is_file()
+        return done, (not done and (runs / r / ".attempted").is_file())
+
+    with ThreadPoolExecutor(max_workers=READ_THREADS) as pool:  # one stat per run: overlap the latency
+        flags = list(pool.map(marks, expected))
+    done = [r for r, (d, _) in zip(expected, flags) if d]
+    failed = [r for r, (_, f) in zip(expected, flags) if f]
     return RunProgress(expected, done, failed)
 
 

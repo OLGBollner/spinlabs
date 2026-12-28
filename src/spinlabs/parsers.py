@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,31 @@ ENERGY_REGEX = re.compile(
 )
 
 
+_ZFS_HEADER = "Spin-spin contribution to zero-field splitting tensor (MHz)"
+_ENERGY_HEADER = "free  energy   TOTEN  ="
+
+
+def _zfs_match(content: str):
+    """ZFS_REGEX.search(content), started at the first literal header (str.find): the same match, without
+    running the regex over the megabytes before it."""
+    start = content.find(_ZFS_HEADER)
+    if start < 0:
+        return None
+    return ZFS_REGEX.match(content, start) or ZFS_REGEX.search(content, start + 1)
+
+
+def _last_energy(content: str) -> str | None:
+    """The last ENERGY_REGEX match's value (as ENERGY_REGEX.findall(content)[-1]), from the last literal header."""
+    start = content.rfind(_ENERGY_HEADER)
+    if start < 0:
+        return None
+    match = ENERGY_REGEX.match(content, start)
+    if match:
+        return match.group(1)
+    matches = ENERGY_REGEX.findall(content)
+    return matches[-1] if matches else None
+
+
 def split_defect_folder_name(name: str) -> tuple[str, int | None]:
     """Split a defect folder name like ``NV_512`` or ``V_Si_128``.
 
@@ -62,7 +87,12 @@ def parse_outcar_zfs(outcar_path: str | Path) -> ZFSTensor | None:
     except Exception:
         return None
 
-    match = ZFS_REGEX.search(content)
+    return zfs_from_text(content)
+
+
+def zfs_from_text(content: str) -> ZFSTensor | None:
+    """The ZFS tensor (MHz) of an OUTCAR's text (parse_outcar_zfs on text already read), or None."""
+    match = _zfs_match(content)
     if not match:
         return None
 
@@ -101,12 +131,16 @@ def parse_outcar_energy(outcar_path: str | Path) -> float | None:
     except Exception:
         return None
 
-    matches = ENERGY_REGEX.findall(content)
-    if not matches:
-        return None
+    return energy_from_text(content)
 
+
+def energy_from_text(content: str) -> float | None:
+    """The final TOTEN (eV) of an OUTCAR's text (parse_outcar_energy on text already read), or None."""
+    value = _last_energy(content)
+    if value is None:
+        return None
     try:
-        return float(matches[-1])
+        return float(value)
     except ValueError:
         return None
 
@@ -465,34 +499,35 @@ def _run_outcars(directory: Path, order: int, sublevel: str | None = None) -> li
     return found
 
 
+def _read_outcar(outcar_file: Path) -> str | None:
+    try:
+        return outcar_file.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None
+
+
 def _worker_parse_outcar_1d(item: tuple[Path, str]) -> tuple[int, ZFSTensor, float | None] | None:
     outcar_file, run_name = item
-    zfs = parse_outcar_zfs(outcar_file)
+    match = _RUN_FOLDER[1].match(run_name)
+    content = _read_outcar(outcar_file) if match else None  # read once: the ZFS and the energy
+    zfs = None if content is None else zfs_from_text(content)
     if zfs is None:
         return None
     try:
-        match = _RUN_FOLDER[1].match(run_name)
-        if not match:
-            return None
-        index = int(match.group(1)) - 1
-        energy = parse_outcar_energy(outcar_file)
-        return index, zfs, energy
+        return int(match.group(1)) - 1, zfs, energy_from_text(content)
     except Exception:
         return None
 
 
 def _worker_parse_outcar_2d(item: tuple[Path, str]) -> tuple[tuple[int, int], ZFSTensor, float | None] | None:
     outcar_file, run_name = item
-    zfs = parse_outcar_zfs(outcar_file)
+    match = _RUN_FOLDER[2].match(run_name)
+    content = _read_outcar(outcar_file) if match else None
+    zfs = None if content is None else zfs_from_text(content)
     if zfs is None:
         return None
     try:
-        match = _RUN_FOLDER[2].match(run_name)
-        if not match:
-            return None
-        indices = (int(match.group(1)) - 1, int(match.group(2)) - 1)
-        energy = parse_outcar_energy(outcar_file)
-        return indices, zfs, energy
+        return (int(match.group(1)) - 1, int(match.group(2)) - 1), zfs, energy_from_text(content)
     except Exception:
         return None
 
@@ -501,12 +536,14 @@ def parse_perturbation_directory(
     directory: str | Path,
     order: int = 1,
     amplitude: float | tuple[float, float] = 1.0,
-    max_workers: int = 4,
+    max_workers: int | None = None,
     verbose: bool = False,
     sublevel: str | None = None,
 ) -> dict[Any, PerturbationEntry]:
     """
-    Parses the run folders' OUTCARs under a directory for 1D or 2D displacements in parallel.
+    Parses the run folders' OUTCARs under a directory for 1D or 2D displacements in parallel: ``max_workers``
+    threads (default vasp.settings.READ_THREADS). Each OUTCAR is read once and its ZFS table and last TOTEN
+    found from their literal headers, so the cost is the file system's, which threads overlap.
 
     Only ``runs/<i>/OUTCAR`` (order 1) or ``runs/<i>_<j>/OUTCAR`` (order 2) are read
     (see :func:`_run_outcars`); any other OUTCAR below the directory is ignored. With
@@ -522,7 +559,9 @@ def parse_perturbation_directory(
     worker_fn = _worker_parse_outcar_1d if order == 1 else _worker_parse_outcar_2d
     results = {}
 
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+    from spinlabs.vasp.settings import READ_THREADS
+
+    with ThreadPoolExecutor(max_workers=max_workers or READ_THREADS) as executor:
         for res in executor.map(worker_fn, outcar_files):
             if res is not None:
                 key, zfs, energy = res
@@ -581,7 +620,7 @@ def sim_folder_order(sim_folder: str | Path) -> int | None:
 
 def parse_zfs_simulation_dataset(
     sim_folder: str | Path,
-    max_workers: int = 4,
+    max_workers: int | None = None,
     order: int | None = None,
     pert_scale: float | None = None,
     defect: str | None = None,
@@ -703,7 +742,7 @@ def decont_sublevels(tree: str | Path) -> list[str]:
 def parse_decont_dataset(
     sim_folder: str | Path,
     order: int | None = None,
-    max_workers: int = 4,
+    max_workers: int | None = None,
     *,
     verbose: bool = False,
     hse: bool = False,
