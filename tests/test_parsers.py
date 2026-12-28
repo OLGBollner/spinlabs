@@ -365,7 +365,7 @@ class TestSpinCorrectionOnLoad:
         assert loaded.ground_state_zfs.matrix[0, 0] == pytest.approx(-1500.0e6 * h)
         entry = loaded.first_order[1060]
         assert entry["tensor"][2, 2] == pytest.approx(2970.0e6 * h)
-        assert "applied spin correction (UO, x1.5)" in caplog.text
+        assert "applied spin correction (UO, x1.5, default)" in caplog.text
 
         # Saving the corrected object persists the flag; re-loading must not rescale
         out2 = tmp_path / "resaved.npz"
@@ -478,7 +478,17 @@ def test_only_run_folders_directly_under_runs_are_parsed(tmp_path):
 
 
 class TestSpinFromNupdown:
-    """The defect-band correction factor follows the spin S = NUPDOWN / 2 of the runs' input/INCAR."""
+    """The defect-band correction factor: D_zz(FD) / D_zz(UO) of the ground state when the defect has a
+    full-decontamination ground state (ZFS_full), else the default of S = NUPDOWN / 2 (S = 1 only)."""
+
+    @staticmethod
+    def _fd_ground_state(tmp_path: Path, name: str) -> None:
+        """ZFS_full for S = 3/2 whose decontaminated D_zz is 4000 MHz, twice the UO 2000 MHz:
+        (S(S - 1/2) 4000 - mean(-4000) / 2) / (2S - 1) = 4000."""
+        full = tmp_path / name / "ZFS_full"
+        TestParsers._create_mock_outcar(full / "ms_1.5" / "OUTCAR", d_diag=(-2000.0, -2000.0, 4000.0))
+        for band in (510, 511, 512):
+            TestParsers._create_mock_outcar(full / f"ms_0.5_{band}" / "OUTCAR", d_diag=(2000.0, 2000.0, -4000.0))
 
     @staticmethod
     def _tree(tmp_path: Path, name: str, nupdown: int | None) -> Path:
@@ -494,24 +504,62 @@ class TestSpinFromNupdown:
             incar.write_text(f"ISPIN = 2\nNUPDOWN = {nupdown}  # fixed moment\nLDMATRIX = .TRUE.\n")
         return sim_dir
 
-    def test_spin_three_halves_scales_by_two_thirds(self, tmp_path):
-        raw = parse_zfs_simulation_dataset(self._tree(tmp_path, "V_Si_128", 3), calc_method="approx")
+    def test_spin_three_halves_without_fd_ground_state_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="no default defect-band spin correction for S = 1.5"):
+            parse_zfs_simulation_dataset(self._tree(tmp_path, "V_Si_128", 3), calc_method="approx")
+
+    def test_fd_ground_state_sets_the_factor(self, tmp_path):
+        sim_dir = self._tree(tmp_path, "V_Si_128", 3)
+        self._fd_ground_state(tmp_path, "V_Si_128")
+        raw = parse_zfs_simulation_dataset(sim_dir, calc_method="approx")
         assert raw.spin == pytest.approx(1.5)
-        assert raw.ground_state_zfs.matrix[2, 2] == pytest.approx(2000.0 * 2 / 3)
-        assert raw.first_order[4].zfs_tensor.matrix[2, 2] == pytest.approx(1980.0 * 2 / 3)
+        assert raw.spin_correction_factor == pytest.approx(2.0)
+        assert raw.spin_correction_source == str((tmp_path / "V_Si_128" / "ZFS_full").resolve())
+        assert raw.ground_state_zfs.matrix[2, 2] == pytest.approx(4000.0)
+        assert raw.first_order[4].zfs_tensor.matrix[2, 2] == pytest.approx(1980.0 * 2)
+
+    def test_fd_ground_state_overrides_the_spin_one_default(self, tmp_path):
+        sim_dir = self._tree(tmp_path, "NV_64", 2)
+        full = tmp_path / "NV_64" / "ZFS_full"
+        # S = 1: D~ = (D_v(1) / 2 - mean D_v(0) / 2) = (5000 - (-1000)) / 2 = 3000 -> x1.5 of the UO 2000
+        TestParsers._create_mock_outcar(full / "ms_1" / "OUTCAR", d_diag=(-2500.0, -2500.0, 5000.0))
+        for band in (255, 256):
+            TestParsers._create_mock_outcar(full / f"ms_0_{band}" / "OUTCAR", d_diag=(500.0, 500.0, -1000.0))
+        raw = parse_zfs_simulation_dataset(sim_dir, calc_method="approx")
+        assert raw.spin_correction_factor == pytest.approx(1.5)
+        assert raw.spin_correction_source.endswith("ZFS_full")
+
+    def test_fd_ground_state_of_another_spin_raises(self, tmp_path):
+        sim_dir = self._tree(tmp_path, "V_Si_128", 2)
+        self._fd_ground_state(tmp_path, "V_Si_128")
+        with pytest.raises(ValueError, match="S = 1.5, NUPDOWN says S = 1"):
+            parse_zfs_simulation_dataset(sim_dir, calc_method="approx")
+
+    def test_ao_ignores_the_fd_ground_state(self, tmp_path):
+        root = tmp_path / "V_Si_128"
+        TestParsers._create_mock_outcar(root / "ZFS_hyp" / "OUTCAR", d_diag=(-1000.0, -1000.0, 2000.0))
+        sim_dir = root / "first_order" / "pert_0.1"
+        TestParsers._create_mock_outcar(sim_dir / "all_bands" / "runs" / "5" / "OUTCAR")
+        self._fd_ground_state(tmp_path, "V_Si_128")
+        raw = parse_zfs_simulation_dataset(sim_dir, calc_method="AO")
+        assert raw.spin_correction_factor is None
+        assert raw.ground_state_zfs.to_unit("MHz").matrix[2, 2] == pytest.approx(2000.0)
 
     def test_spin_one_scales_by_three_halves(self, tmp_path):
         raw = parse_zfs_simulation_dataset(self._tree(tmp_path, "NV_64", 2), calc_method="approx")
         assert raw.spin == pytest.approx(1.0)
         assert raw.ground_state_zfs.matrix[2, 2] == pytest.approx(3000.0)
+        assert raw.spin_correction_factor == pytest.approx(1.5)
+        assert raw.spin_correction_source == "default"
 
     def test_ground_state_outcar_is_the_fallback(self, tmp_path):
         sim_dir = self._tree(tmp_path, "V_Si_128", None)
         outcar = tmp_path / "V_Si_128" / "ZFS_occup" / "OUTCAR"
         outcar.write_text("   NUPDOWN=       3.0000    fix difference up-down\n" + outcar.read_text())
+        self._fd_ground_state(tmp_path, "V_Si_128")
         raw = parse_zfs_simulation_dataset(sim_dir, calc_method="approx")
         assert raw.spin == pytest.approx(1.5)
-        assert raw.ground_state_zfs.matrix[2, 2] == pytest.approx(2000.0 * 2 / 3)
+        assert raw.ground_state_zfs.matrix[2, 2] == pytest.approx(4000.0)
 
     def test_missing_nupdown_warns_and_assumes_spin_one(self, tmp_path, caplog):
         with caplog.at_level("WARNING", logger="spinlabs"):
@@ -524,21 +572,52 @@ class TestSpinFromNupdown:
         with pytest.raises(ValueError, match="S = 2"):
             parse_zfs_simulation_dataset(self._tree(tmp_path, "X_64", 4), calc_method="approx")
 
-    def test_spin_survives_save_and_load_without_rescaling(self, tmp_path):
-        raw = parse_zfs_simulation_dataset(self._tree(tmp_path, "V_Si_128", 3), calc_method="approx")
+    def test_spin_and_factor_survive_save_and_load_without_rescaling(self, tmp_path):
+        sim_dir = self._tree(tmp_path, "V_Si_128", 3)
+        self._fd_ground_state(tmp_path, "V_Si_128")
+        raw = parse_zfs_simulation_dataset(sim_dir, calc_method="approx")
         out = tmp_path / "v_si.npz"
         raw.save(out)
         loaded = RawZFSData.load(out).to_unit("MHz")
         assert loaded.spin == pytest.approx(1.5)
-        assert loaded.ground_state_zfs.matrix[2, 2] == pytest.approx(2000.0 * 2 / 3)
+        assert loaded.spin_correction_factor == pytest.approx(2.0)
+        assert loaded.spin_correction_source == raw.spin_correction_source
+        assert loaded.ground_state_zfs.matrix[2, 2] == pytest.approx(4000.0)
 
-    def test_legacy_file_with_spin_scaled_by_its_factor(self, tmp_path):
+    def test_legacy_unscaled_file_of_spin_three_halves_raises(self, tmp_path):
         raw = TestSpinCorrectionOnLoad._make_raw("defect_band_approx")
         raw.spin = 1.5
         out = tmp_path / "legacy_v_si.npz"
         raw.save(out)
+        with pytest.raises(ValueError, match="no default defect-band spin correction for S = 1.5"):
+            RawZFSData.load(out)
+
+    def test_unscaled_file_with_a_recorded_factor_is_scaled_by_it(self, tmp_path):
+        raw = TestSpinCorrectionOnLoad._make_raw("defect_band_approx")
+        raw.spin, raw.spin_correction_factor, raw.spin_correction_source = 1.5, 2.0, "ZFS_full"
+        out = tmp_path / "v_si.npz"
+        raw.save(out)
         loaded = RawZFSData.load(out).to_unit("MHz")
-        assert loaded.ground_state_zfs.matrix[2, 2] == pytest.approx(2000.0 * 2 / 3)
+        assert loaded.ground_state_zfs.matrix[2, 2] == pytest.approx(4000.0)
+        assert loaded.spin_correction_source == "ZFS_full"
+
+    def test_file_scaled_by_the_retired_default_warns(self, tmp_path, caplog):
+        raw = TestSpinCorrectionOnLoad._make_raw("defect_band_approx")
+        raw.spin, raw.spin_correction_applied = 1.5, True  # scaled x2/3 before the factor was recorded
+        out = tmp_path / "old_v_si.npz"
+        raw.save(out)
+        with caplog.at_level("WARNING", logger="spinlabs"):
+            loaded = RawZFSData.load(out).to_unit("MHz")
+        assert loaded.ground_state_zfs.matrix[2, 2] == pytest.approx(2000.0)  # not rescaled
+        assert loaded.spin_correction_factor == pytest.approx(2 / 3)
+        assert "retired default" in caplog.text
+
+    def test_combine_different_factors_raises(self):
+        a = TestSpinCorrectionOnLoad._make_raw("defect_band_approx")
+        b = copy.deepcopy(a)
+        a.spin_correction_factor, b.spin_correction_factor = 1.5, 2.0
+        with pytest.raises(ValueError, match="factor mismatch"):
+            a + b
 
     def test_combine_different_spins_raises(self):
         a = TestSpinCorrectionOnLoad._make_raw("defect_band_approx")

@@ -193,3 +193,23 @@ def test_a_manager_falls_back_on_stored_labels_without_a_defect_centre(tmp_path,
     _unclassifiable(monkeypatch)
     m = pipeline.build_manager(_raw(2000.0), spectrum)
     assert [str(s) for s in m.spectrum.symmetries] == SYMS
+
+
+def test_no_axe_is_the_fill_without_any_a_x_e_pair(tmp_path, monkeypatch):
+    """no_axe fills like sqrt but leaves every A x E pair out, so diagonal-only data still has off-diagonal pairs."""
+    spectrum = PhononSpectrum.load(_phonons(tmp_path / "ph.npz"))
+    _unclassifiable(monkeypatch)
+    sqrt = _couplings(pipeline.build_manager(_raw(2000.0, pairs=False), spectrum, pairs="sqrt"), tmp_path, "sqrt")
+    m = pipeline.build_manager(_raw(2000.0, pairs=False), spectrum, pairs="no_axe")
+    assert m.offdiag_from_diagonal and not m.fill_a_x_e and m.pairs == "no_axe"
+    no_axe = _couplings(m, tmp_path, "no_axe")
+    a_x_e = [(0, 1), (0, 2), (1, 3), (2, 3)]  # A1 x Ex, A1 x Ey (modes 0 and 3 are A1)
+    for key in ("V2_0_0", "V2_p_m", "V2_0_pm"):
+        assert all(no_axe[key][i, j] == 0 and no_axe[key][j, i] == 0 for i, j in a_x_e), key
+        assert np.any(sqrt[key][tuple(zip(*a_x_e))] != 0) or key == "V2_0_0", key  # sqrt fills them (V_pm, V_0pm)
+        # every other pair as sqrt fills it
+        other = np.ones((4, 4), bool)
+        for i, j in a_x_e:
+            other[i, j] = other[j, i] = False
+        assert np.allclose(no_axe[key][other], sqrt[key][other]), key
+    assert no_axe["V2_0_0"][0, 3] != 0 and no_axe["V2_p_m"][1, 2] != 0  # A1 x A1 and Ex x Ey filled

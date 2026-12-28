@@ -479,7 +479,6 @@ class TransitionRate:
         """
         if self.data is None:
             raise ValueError("Data not loaded. Please call load_data() first.")
-        prefactor = 4 * np.pi / (Cn.hbar / CONSTANTS["meV2J"])
         two = self.transition_rate["two_phonon"]
         two.clear()
         for rate_key, line in lines.items():
@@ -489,10 +488,68 @@ class TransitionRate:
                 two[rate_key] = 0.0
                 continue
             res = omega[1] - omega[0]
-            emitted = omega - gap
-            ok = (omega > 0) & (emitted > 0)
-            bose = self._bose_grid(omega[ok], T) * (self._bose_grid(emitted[ok], T) + 1)
-            two[rate_key] = prefactor * res * float(np.sum(density[ok] * bose)) * factor
+            two[rate_key] = res * float(np.sum(self.two_phonon_integrand(omega, density, gap, T, factor)))
+
+    @classmethod
+    def two_phonon_integrand(cls, omega, density, gap: float, T: float, factor: float = 1.0) -> np.ndarray:
+        """The two-phonon (Raman) rate's integrand on a line of get_line_spectral_density, per meV of the absorbed
+        phonon's energy w (1/s/meV): 4 pi / hbar * F * J2(w, w - gap) n(w) (n(w - gap) + 1), 0 where w or the
+        emitted w - gap is not positive. Its sum times the grid spacing is the rate (compute_two_phonon_rates)."""
+        omega = np.asarray(omega, dtype=float)
+        density = np.asarray(density, dtype=float)
+        emitted = omega - gap
+        ok = (omega > 0) & (emitted > 0)
+        out = np.zeros_like(density)
+        bose = cls._bose_grid(omega[ok], T) * (cls._bose_grid(emitted[ok], T) + 1)
+        out[ok] = 4 * np.pi / (Cn.hbar / CONSTANTS["meV2J"]) * factor * density[ok] * bose
+        return out
+
+    # Pure dephasing (T2)
+    def dephasing_lines(self, sigma: float, res: float | None = None, degenerate_groups=None,
+                        zero_gap_groups=None) -> dict:
+        """Temperature-independent input of pure_dephasing_rates: the Delta0 channel's J2 on the gap-0 line.
+
+        The diagonal (dm = 0) part of the second-order coupling, F_z(m) sum_ij V2_00,ij q_i q_j, moves the levels
+        against each other; the elastic Raman scattering (absorb i, emit j at the same energy) dephases their
+        coherence. Same pair weights (pair_weights of V2_0_0) and line as the Raman rates
+        (line_spectral_density at gap 0), and the same zero-gap rule: ``degenerate_groups`` (PhononSpectrum.deg_groups,
+        [] for none) leaves out the pairs at zero frequency difference by symmetry (symmetry_zero_gap_pairs),
+        None keeps them. Returns {"line": (omega, density) as used, "zero_gap": (omega, density) of the zero-gap
+        pairs alone (used or not: their share)}; with the pairs kept, ``zero_gap_groups`` names the groups for that
+        share (default: only the (i, i) pairs).
+        """
+        res = min(0.05, sigma / 20) if res is None else res
+        freqs = self.data["freqs"] / CONSTANTS["meV2J"]
+        weights = self.pair_weights(self.get_2ph_coupling("V_0_0") / CONSTANTS["meV2J"])
+        groups = degenerate_groups if degenerate_groups is not None else (zero_gap_groups or [])
+        zero_gap = self.symmetry_zero_gap_pairs(len(freqs), groups)
+        used = weights if degenerate_groups is None else np.where(zero_gap, 0.0, weights)
+        return {"line": self.line_spectral_density(freqs, used, sigma, 0.0, res),
+                "zero_gap": self.line_spectral_density(freqs, np.where(zero_gap, weights, 0.0), sigma, 0.0, res)}
+
+    def coherences(self) -> list[tuple[float, float]]:
+        """Every level pair (m, m'), m > m', whose coherence can dephase."""
+        ms = self.ms_values
+        return [(m, mp) for i, m in enumerate(ms) for mp in ms[i + 1:]]
+
+    def pure_dephasing_rate(self, T: float, line, m: float, m_prime: float) -> float:
+        """Pure dephasing rate (1/s) of the coherence between levels m and m' from the elastic two-phonon process:
+
+            Gamma_phi = 2 pi / hbar * dF^2 * integral dw J2_00(w, w) n(w) (n(w) + 1),
+
+        dF = F_z(m) - F_z(m') = 3 (m^2 - m'^2), J2_00 the line of dephasing_lines. Half the Raman prefactor
+        (4 pi / hbar) of compute_two_phonon_rates: the coherence decays at half the rate of the scattering events
+        that tell the two levels apart (Gamma_phi = S_X(0) / 2 hbar^2 for the noise X of their splitting). 0 when
+        dF = 0 (+m and -m: the dm = 0 coupling moves them alike).
+        """
+        omega, density = line
+        dF = fz(self.spin, m) - fz(self.spin, m_prime)
+        if dF == 0 or omega is None:
+            return 0.0
+        ok = omega > 0
+        n = self._bose_grid(omega[ok], T)
+        prefactor = 2 * np.pi / (Cn.hbar / CONSTANTS["meV2J"])
+        return float(prefactor * dF**2 * (omega[1] - omega[0]) * np.sum(density[ok] * n * (n + 1)))
 
     def get_directional_rates(self):
         """Total rate per direction key, summed over the processes in transition_rate."""

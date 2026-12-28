@@ -486,13 +486,40 @@ def tree_phonon(folder: Path) -> Path | None:
     return None
 
 
+# Other names of an unaligned full spectrum (the packager's search, cli.package._PHONON_NAMES, takes them too).
+# Never for an aligned file: its full spectrum is always <stem>_aligned.npz.
+LEGACY_FULL_NAMES = ["phonons.npz"]
+
+# A kept mode matches the full spectrum's when cos(angle) between the two vectors is at least 1 - PAIR_TOL
+# (about 0.8 degrees): symmetrizing a spectrum re-mixes accidentally degenerate modes of different symmetry by
+# ~1e-6 (ClV_576: 1 - cos up to 2e-6, components off by up to 2e-4), while a tree displaced along mirror-aligned
+# vectors differs from the unaligned spectrum by a finite rotation inside each E pair. Signed: a flipped vector
+# does not match.
+PAIR_TOL = 1e-4
+
+
+def _vector_mismatch(full_vectors, reduced_vectors) -> tuple[int, float]:
+    """(number of kept modes whose vectors differ beyond PAIR_TOL, the largest 1 - cos over all kept modes)."""
+    import numpy as np
+
+    a = np.asarray(full_vectors, dtype=complex).reshape(len(full_vectors), -1)
+    b = np.asarray(reduced_vectors, dtype=complex).reshape(len(reduced_vectors), -1)
+    norms = np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cos = np.where(norms > 0, np.real(np.einsum("ij,ij->i", a.conj(), b)) / norms, 0.0)
+    gap = 1.0 - cos
+    return int(np.count_nonzero(gap > PAIR_TOL)), float(gap.max()) if gap.size else 0.0
+
+
 def full_spectrum_of(phonon: Path) -> Path:
     """The full phonon spectrum (every mode) that belongs to the phonon file a tree displaced along.
 
     A full spectrum is its own. A symmetry-reduced <stem>_sym<n>[_aligned].npz belongs to
-    <stem>[_aligned].npz next to it (spinlabs symmetrize and resolve_sym_phonon write that pair); it
+    <stem>[_aligned].npz next to it (spinlabs symmetrize and resolve_sym_phonon write that pair; an
+    unaligned phonon_data_sym<n>.npz without phonon_data.npz also to phonons.npz, LEGACY_FULL_NAMES); it
     counts only when it has the reduced file's n_full modes and holds each kept vector at the kept
-    mode's index, so data displaced along aligned vectors is never paired with the original spectrum.
+    mode's index (cos >= 1 - PAIR_TOL: the same vector up to symmetrization's rounding), so data displaced
+    along aligned vectors is never paired with the original spectrum.
     Raises ValueError (with the reason) otherwise.
     """
     import numpy as np
@@ -508,17 +535,24 @@ def full_spectrum_of(phonon: Path) -> Path:
         if reason is not None:
             raise ValueError(f"{phonon} is symmetry-reduced ({reason}) and does not say which full spectrum it is from")
         return phonon
-    full_path = phonon.with_name(_SYM_PART.sub("", phonon.stem, count=1) + phonon.suffix)
-    if full_path == phonon or not full_path.is_file():
-        raise ValueError(f"no full spectrum {full_path.name} next to the symmetry-reduced {phonon}")
+    names = [_SYM_PART.sub("", phonon.stem, count=1) + phonon.suffix]
+    if names[0] == "phonon_data.npz":
+        names += LEGACY_FULL_NAMES  # older trees (DiV_128) keep the unaligned full spectrum as phonons.npz
+    full_path = next((phonon.with_name(n) for n in names if phonon.with_name(n) != phonon
+                      and phonon.with_name(n).is_file()), None)
+    if full_path is None:
+        raise ValueError(f"no full spectrum {' or '.join(names)} next to the symmetry-reduced {phonon}")
     full = parse_phonon_data(full_path)
     n_full = reduced.n_full if reduced.n_full is not None else full.n_modes
     if full.n_modes != n_full:
         raise ValueError(f"{full_path} has {full.n_modes} modes, {phonon.name} was reduced from {n_full}")
-    if idx.max() >= full.n_modes or not np.allclose(
-        np.asarray(full.eigenvectors)[idx], np.asarray(reduced.eigenvectors), atol=1e-8
-    ):
-        raise ValueError(f"the modes of {phonon.name} are not those of {full_path.name} (different vectors)")
+    if idx.max() >= full.n_modes:
+        raise ValueError(f"the modes of {phonon.name} are not those of {full_path.name} (index {idx.max()} "
+                         f"beyond its {full.n_modes} modes)")
+    n_bad, worst = _vector_mismatch(np.asarray(full.eigenvectors)[idx], reduced.eigenvectors)
+    if n_bad:
+        raise ValueError(f"the modes of {phonon.name} are not those of {full_path.name} (different vectors: "
+                         f"{n_bad} of {len(idx)} kept modes, largest 1 - cos {worst:.2g} > {PAIR_TOL:g})")
     return full_path
 
 

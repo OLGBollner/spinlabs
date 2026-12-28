@@ -27,6 +27,7 @@ so E_FRACTION_LIMIT = 0.3 separates them. This catches a run in the wrong state 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 
@@ -94,7 +95,17 @@ def allowed_irreps(point_group: str, labels: list[str], kind: str, strict: bool 
     For ``kind="derivative"`` the finite-difference truncation terms are included unless
     ``strict``, which gives the exact rule (G for a first, Gi x Gj for a second derivative).
     """
-    parents = [_parent_label(str(s)) for s in labels]
+    return set(_allowed_irreps(point_group, tuple(_parent_label(str(s)) for s in labels), kind, strict))
+
+
+@lru_cache(maxsize=None)
+def _allowed_irreps(point_group: str, parents: tuple[str, ...], kind: str, strict: bool) -> frozenset[str]:
+    """allowed_irreps of parent labels (cached: a package's checks ask for the same few label pairs
+    thousands of times)."""
+    return frozenset(_allowed_irreps_of(point_group, list(parents), kind, strict))
+
+
+def _allowed_irreps_of(point_group: str, parents: list[str], kind: str, strict: bool) -> set[str]:
     if kind == "derivative":
         exact = {parents[0]} if len(parents) == 1 else set(direct_product(point_group, *parents))
         if strict:
@@ -119,7 +130,21 @@ def _dimension(table, irrep: str) -> int:
 
 
 def _principal_frame(reference: np.ndarray) -> np.ndarray:
-    """Rotation whose columns are the reference's principal axes, its distinct axis last (z)."""
+    """Rotation whose columns are the reference's principal axes, its distinct axis last (z); the last
+    reference's kept (every check of a package has the same ground state)."""
+    reference = np.asarray(reference, dtype=float)
+    key = reference.tobytes()
+    if _LAST_FRAME and _LAST_FRAME[0] == key:
+        return _LAST_FRAME[1].copy()
+    rot = _principal_frame_of(reference)
+    _LAST_FRAME[:] = [key, rot]
+    return rot.copy()
+
+
+_LAST_FRAME: list = []  # [reference bytes, frame] of the last _principal_frame
+
+
+def _principal_frame_of(reference: np.ndarray) -> np.ndarray:
     values, rot = np.linalg.eigh(np.asarray(reference, dtype=float))
     spread = [abs(values[k] - np.mean(np.delete(values, k))) for k in range(3)]
     z = int(np.argmax(spread))

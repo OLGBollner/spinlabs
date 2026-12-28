@@ -108,6 +108,7 @@ def _filled(zfs: Path) -> bool:
 def init_zfs(
     relax: str | Path, method: str = "AO", *, vasp_binary: str | Path | None = None,
     max_hours: float | None = None, force: bool = False, hse: bool = False,
+    settings: dict[str, str] | None = None,
 ) -> list[str]:
     """Fill the ground-state folder of ``method`` (AO, UO, full_decont; any spelling) next to the
     finished relaxation ``relax``. Returns the failure messages (empty on success).
@@ -118,6 +119,9 @@ def init_zfs(
     ms_*/INCAR per spin sublevel. A folder already filled is kept unless ``force``. With ``hse`` the HSE06
     ground state goes to its own folder, ZFS_AO_HSE, ZFS_UO_HSE or ZFS_FD_HSE (beside the PBE one), its INCAR
     with the HSE06 tags (spinlabs.vasp.hse); the HSE06 trees (``--hse``) are built from it.
+    ``settings``: INCAR tags (e.g. {"NCORE": "8"}; incar_update.parse_settings checks them) set in the ground-state
+    INCAR before NBANDS is fitted to the job, so DOCCUP/DOCCDO and the sublevels' FERWE/FERDO list the bands VASP
+    keeps; the trees built from the ground state copy them.
     """
     from spinlabs.vasp.occupations import prepare_relax_to_zfs
     from spinlabs.vasp.trees import (
@@ -139,7 +143,8 @@ def init_zfs(
     # NBANDS is fitted to the job run_ground_state.sh submits (its template's node and task counts), so
     # VASP keeps it and the occupations fit; the trees' jobs use the same counts.
     ranks = script_ranks((TEMPLATES / GROUND_STATE_SCRIPT).read_text())
-    failures = prepare_relax_to_zfs(relax, dst, unpaired_only=METHODS[key].spin_corrected, ranks=ranks, hse=hse)
+    failures = prepare_relax_to_zfs(relax, dst, unpaired_only=METHODS[key].spin_corrected, ranks=ranks, hse=hse,
+                                    settings=settings)
     if failures:
         return failures
     seconds = read_outcar_time(relax)  # an upper bound: the relaxation ran several ionic steps

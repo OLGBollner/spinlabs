@@ -30,6 +30,8 @@ from spinlabs.gui.analysis import ModeEntry, NormResult, PackSession
 from spinlabs.gui.catalog import Catalog, Group, Scheme
 from spinlabs.gui.collector import MainThreadCollector
 from spinlabs.gui.comparison import ComparisonTab
+from spinlabs.gui.phonon_viewer import PhononViewerTab
+from spinlabs.gui.thermal import ThermalTab
 from spinlabs.gui.production import (
     ProductionPackage,
     ProductionSession,
@@ -50,6 +52,7 @@ from spinlabs.utils import resolve_path
 
 LOGGER = get_logger(__name__)
 _REPORT_HEIGHT = 230
+DATA_LIST_FRACTION = 0.55  # the Data tab's list: at least this share of its height by default (the divider moves it)
 
 
 @dataclass
@@ -591,8 +594,8 @@ class ConvergenceApp:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.mode_cache: dict = {}
         self.catalog = Catalog()
-        self.tabs: dict[str, PackTab | ComparisonTab] = {}
-        self._tab_by_tabid: dict[str, PackTab | ComparisonTab] = {}
+        self.tabs: dict[str, PackTab | ComparisonTab | PhononViewerTab] = {}
+        self._tab_by_tabid: dict[str, PackTab | ComparisonTab | PhononViewerTab] = {}
         # Production couplings, spectra, rates and T1 are computed in a separate worker process, one job at a
         # time: the window keeps the interpreter to itself and no Tk object is ever touched by another thread
         self.executor = worker_executor()
@@ -602,6 +605,8 @@ class ConvergenceApp:
         self._production_setups: dict[str, list[ProductionPackage]] = {}
         self._production_choice: dict[str, str] = {}
         self._comparison_count = 0
+        self._viewer_count = 0
+        self._thermal_count = 0
         self._syncing = False
         self._restoring = False
         self._closed = False
@@ -627,11 +632,13 @@ class ConvergenceApp:
         self.palette = theme.apply_theme(self.root)
         self.family = theme.font_family(self.root)
         theme.style_matplotlib()
-        # A closed dropdown must not change its value under the mouse wheel: scrolling the sidebar over one
-        # switched options by accident. Without the class binding the wheel reaches the sidebar's own scroll
-        # (ScrollableFrame binds it for all widgets); an open dropdown's list still scrolls.
-        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.root.unbind_class("TCombobox", event)
+        # A closed dropdown or a spinbox must not change its value under the mouse wheel: scrolling the sidebar
+        # over one changed it by accident. Without the class binding the wheel reaches the sidebar's own scroll
+        # (ScrollableFrame binds it for all widgets); an open dropdown's list still scrolls, and a spinbox still
+        # steps with its arrows and the Up/Down keys.
+        for widget_class in ("TCombobox", "TSpinbox"):
+            for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.root.unbind_class(widget_class, event)
 
     def _tip(self, widget, text: str) -> None:
         self._tooltips.append(Tooltip(widget, text, palette=self.palette, family=self.family))
@@ -824,8 +831,27 @@ class ConvergenceApp:
         the selected row's kind."""
         tab = self.data_tab
         pad = {"padx": 4, "pady": 3}
-        box = ttk.LabelFrame(tab, text="Filters")
-        box.pack(fill=tk.X, padx=6, pady=4)
+        # Top row: the search, the button that opens the filter panel, Refresh
+        top = ttk.Frame(tab, style="Card.TFrame")
+        top.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 4))
+        self.data_search = tk.StringVar(value="")
+        ttk.Label(top, text="Search", style="CardMuted.TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        search = ttk.Entry(top, textvariable=self.data_search, width=6)
+        search.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._tip(search, "Search: show only the rows whose defect, cell, method, displacement, step or dates "
+                          "contain this text.")
+        self.data_search.trace_add("write", lambda *_: self._populate_data())
+        self.filters_button = ttk.Button(top, text="Filters", command=self.toggle_filters, width=11)
+        self.filters_button.pack(side=tk.LEFT, padx=(4, 0))
+        self._tip(self.filters_button, "Open or close the filters: data kind, defect, cell, method, displacement and "
+                                       "Latest only. The number in brackets counts the filters set.")
+        refresh = ttk.Button(top, text="Refresh", command=self.refresh_registry, width=7)
+        refresh.pack(side=tk.LEFT, padx=(4, 0))
+        self._tip(refresh, "Re-read the registry database: the convergence packs and the production packages.")
+
+        # The filter panel: a drop-down over the list (place), so opening it never shrinks the list
+        box = ttk.LabelFrame(tab, text="Filters", padding=(4, 2))
+        self.filters_panel, self._filters_anchor = box, top
         ttk.Label(box, text="Data", style="Card.TLabel").grid(row=0, column=0, sticky="w", **pad)
         kind = ttk.Combobox(box, textvariable=self.filter_kind, values=DATA_KINDS, state="readonly", width=16)
         kind.grid(row=0, column=1, sticky="ew", **pad)
@@ -837,23 +863,28 @@ class ConvergenceApp:
         self._filter_row(box, "Cell", self.filter_cell, 2)
         self._filter_row(box, "Method", self.filter_method, 3)
         self._filter_row(box, "Displacement", self.filter_displacement, 4)
-        ttk.Label(box, text="Search", style="Card.TLabel").grid(row=5, column=0, sticky="w", **pad)
-        self.data_search = tk.StringVar(value="")
-        search = ttk.Entry(box, textvariable=self.data_search)
-        search.grid(row=5, column=1, sticky="ew", **pad)
-        self._tip(search, "Show only the rows whose defect, cell, method, displacement, step or dates contain "
-                          "this text.")
-        self.data_search.trace_add("write", lambda *_: self._populate_data())
         latest = ttk.Checkbutton(box, text="Latest only (convergence)", variable=self.latest_only,
                                  command=self._populate_data)
-        latest.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
+        latest.grid(row=5, column=0, columnspan=2, sticky="w", **pad)
         self._tip(latest, "Show only the newest registered file of each convergence scheme.")
-        refresh = ttk.Button(box, text="Refresh", command=self.refresh_registry)
-        refresh.grid(row=7, column=0, columnspan=2, sticky="ew", **pad)
-        self._tip(refresh, "Re-read the registry database: the convergence packs and the production packages.")
+        done = ttk.Button(box, text="Close", command=self.toggle_filters)
+        done.grid(row=6, column=0, columnspan=2, sticky="e", **pad)
+        box.bind("<Escape>", lambda _e: self.toggle_filters())
+        for var in (self.filter_kind, self.filter_defect, self.filter_cell, self.filter_method,
+                    self.filter_displacement, self.latest_only):
+            var.trace_add("write", lambda *_: self._update_filters_button())
 
-        self.data_tree = ttk.Treeview(tab, columns=("cell", "method", "detail", "date"), show=("tree", "headings"),
-                                      height=14, selectmode="extended")
+        # The list above, the actions below, split by a divider the user drags: the list keeps its height when
+        # the actions change (a production row's date, note and buttons), and the actions pane scrolls if short.
+        p = self.palette
+        self.data_split = tk.PanedWindow(tab, orient=tk.VERTICAL, sashwidth=8, sashrelief=tk.FLAT,
+                                         background=p.background, borderwidth=0)
+        self.data_split.pack(fill=tk.BOTH, expand=True)
+        list_pane = ttk.Frame(self.data_split, style="Card.TFrame")
+        self.data_tree = ttk.Treeview(list_pane, columns=("cell", "method", "detail", "date"),
+                                      show=("tree", "headings"), height=20, selectmode="extended")
+        tree_bar = ttk.Scrollbar(list_pane, orient=tk.VERTICAL, command=self.data_tree.yview)
+        self.data_tree.configure(yscrollcommand=tree_bar.set)
         self.data_tree.heading("#0", text="Defect")
         self.data_tree.column("#0", width=112, stretch=False, anchor=tk.W)
         for key, title, width in (("cell", "Cell", 40), ("method", "Method", 70), ("detail", "Disp. / step", 72),
@@ -863,7 +894,6 @@ class ConvergenceApp:
         self.data_tree.insert("", tk.END, iid=_CONV_ROOT, text="Convergence", open=True, tags=("group",))
         self.data_tree.insert("", tk.END, iid=_PROD_ROOT, text="Production", open=True, tags=("group",))
         self.data_tree.tag_configure("group", font=(self.family, 9, "bold"))
-        self.data_tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self._tip(self.data_tree, "Convergence: one row per defect group (its schemes below; open it as a pack "
                                   "tab). Production: one row per setup (defect, cell, method, step) with its "
                                   "latest data; select one or more (Ctrl/Shift-click) for a comparison. "
@@ -871,18 +901,66 @@ class ConvergenceApp:
         self.data_tree.bind("<<TreeviewSelect>>", lambda _e: self._on_data_select())
         self.data_tree.bind("<Double-1>", self._on_data_double_click)
 
-        # convergence actions: open the selected group as a pack tab (its schemes are chosen in the View tab)
-        self.conv_actions = ttk.Frame(tab, style="Card.TFrame")
-        open_tab = ttk.Button(self.conv_actions, text="Open tab", command=self.open_selected_group,
-                              style="Accent.TButton")
-        open_tab.pack(fill=tk.X, padx=6, pady=(6, 2))
-        self._tip(open_tab, "Open the selected defect group as a tab with every scheme at its newest date, or go "
-                            "to its tab if it is open. Choose the schemes and dates in the View tab.")
+        self.data_buttons = ttk.Frame(list_pane, style="Card.TFrame")  # the action buttons: one row under the list
+        self.data_buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(2, 4))
+        tree_bar.pack(side=tk.RIGHT, fill=tk.Y, pady=4)
+        self.data_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0), pady=4)
+        self.data_split.add(list_pane, minsize=150, stretch="always")
+        actions_pane = ScrollableFrame(self.data_split, palette=p, padding=(0, 0))
+        self.data_split.add(actions_pane, minsize=60, stretch="never")
+        self.data_actions_pane = actions_pane
+        body = actions_pane.content
+        # the actions of the selected row's kind (_show_data_actions swaps them in)
+        self.data_actions = ttk.Frame(body, style="Card.TFrame")
+        self.data_actions.pack(side=tk.TOP, fill=tk.X)
+        buttons = ttk.Frame(body)
+        buttons.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(4, 6))
+        self.data_split.bind("<ButtonRelease-1>", lambda _e: self._data_divider_moved(), add="+")
+        self._data_split_height = 0
+        # after_idle: a sash placed inside <Configure> is undone by the pane layout that follows it
+        self.data_split.bind("<Configure>", lambda _e: self.root.after_idle(self._place_data_divider), add="+")
+        self._update_filters_button()
 
-        # production actions: the version of the selected setup, new comparison / add to one
-        self.prod_actions = ttk.Frame(tab, style="Card.TFrame")
+        # The actions: one row of buttons right under the list (its kind's: _show_data_actions swaps them), and
+        # in the pane below, the selected production setup's date.
+        def action_buttons(parent, specs) -> None:
+            for col, (text, command, tip, accent) in enumerate(specs):
+                button = ttk.Button(parent, text=text, command=command,
+                                    style="Accent.TButton" if accent else "TButton", width=4)
+                button.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 3, 0))
+                parent.columnconfigure(col, weight=1, uniform="actions")
+                self._tip(button, tip)
+
+        new_tip = ("New comparison: open a new comparison tab with the selected production packages (an empty one "
+                   "if none is selected).")
+        # convergence: open the selected group as a pack tab (its schemes are chosen in the View tab)
+        self.conv_buttons = ttk.Frame(self.data_buttons, style="Card.TFrame")
+        action_buttons(self.conv_buttons, (
+            ("Open tab", self.open_selected_group,
+             "Open the selected defect group as a tab with every scheme at its newest date, or go to its tab if it "
+             "is open. Choose the schemes and dates in the View tab.", True),
+            ("New comparison", self.new_comparison_from_selection, new_tip, False),
+        ))
+        # production: add to the comparison / a new one, the phonon viewer, the temperature view
+        self.prod_buttons = ttk.Frame(self.data_buttons, style="Card.TFrame")
+        action_buttons(self.prod_buttons, (
+            ("Add", self.add_to_comparison,
+             "Add to comparison: add the selected packages to the open comparison tab (a new one if none is open).",
+             True),
+            ("New", self.new_comparison_from_selection, new_tip, False),
+            ("Phonons", self.phonon_viewer_from_selection,
+             "Phonon viewer: open the crystal of each selected package in a 3D viewer tab: tick phonon modes to see "
+             "the atoms move as they move them together, displaced as the perturbed structures were.", False),
+            ("Thermal", self.thermal_from_selection,
+             "Temperature view: open the selected packages together in one temperature tab: a T slider shows which "
+             "phonons carry the two-phonon rate of each channel at T (J2 times the Bose factors, as the rate "
+             "integrates it) for every package, with the rates and T1 against temperature.", False),
+        ))
+
+        self.conv_actions = ttk.Frame(self.data_actions, style="Card.TFrame")  # nothing below the row
+        self.prod_actions = ttk.Frame(self.data_actions, style="Card.TFrame")
         row = ttk.Frame(self.prod_actions, style="Card.TFrame")
-        row.pack(fill=tk.X, padx=6, pady=2)
+        row.pack(fill=tk.X, padx=6, pady=(4, 2))
         ttk.Label(row, text="Date", style="CardMuted.TLabel").pack(side=tk.LEFT)
         self.production_date = tk.StringVar(value="")
         self.production_date_box = ttk.Combobox(row, textvariable=self.production_date, state="disabled")
@@ -892,17 +970,12 @@ class ConvergenceApp:
                   "earlier packages of the same setup, newest first.")
         self.production_hidden = ttk.Label(self.prod_actions, text="", wraplength=320, style="CardMuted.TLabel")
         self.production_hidden.pack(anchor=tk.W, padx=6)
-        new = ttk.Button(self.prod_actions, text="New comparison", command=self.new_comparison_from_selection,
-                         style="Accent.TButton")
-        new.pack(fill=tk.X, padx=6, pady=(6, 2))
-        self._tip(new, "Open a new comparison tab with the selected packages.")
-        add = ttk.Button(self.prod_actions, text="Add to comparison", command=self.add_to_comparison)
-        add.pack(fill=tk.X, padx=6, pady=2)
-        self._tip(add, "Add the selected packages to the open comparison tab (a new one if none is open).")
+        self._tip(self.production_hidden, "Production packages without second-order data are not listed: "
+                                          "first-order-only *_1d files or empty ones have no two-phonon spectra, "
+                                          "rates or T1.")
         self._data_actions: str | None = None
+        self._show_data_actions("conv" if self.filter_kind.get() == "Convergence" else "prod")
 
-        buttons = ttk.Frame(tab)
-        buttons.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(4, 6))
         open_file = ttk.Button(buttons, text="Open file…", command=self.open_files)
         open_file.pack(side=tk.LEFT, expand=True, fill=tk.X)
         self._tip(open_file, "Open a convergence .npz that is not in the registry (session only).")
@@ -911,14 +984,72 @@ class ConvergenceApp:
         self._tip(open_folder, "Open a full-decontamination convergence folder (session only).")
         self._reload_production()
 
+    # -- Data tab: the filter panel and the list/actions divider ------------------------------------------------
+
+    def toggle_filters(self) -> None:
+        """Open or close the filter panel: a drop-down under the search row, over the list."""
+        panel = self.filters_panel
+        if panel.winfo_manager():
+            panel.place_forget()
+        else:
+            anchor = self._filters_anchor
+            panel.place(in_=anchor, x=0, rely=1.0, y=2, relwidth=1.0)
+            panel.lift()
+            panel.focus_set()
+        self._update_filters_button()
+
+    def _active_filters(self) -> int:
+        """How many filters narrow the list: the dropdowns not at All, and Latest only switched off."""
+        dropdowns = (self.filter_kind, self.filter_defect, self.filter_cell, self.filter_method,
+                     self.filter_displacement)
+        return sum(v.get() not in ("", "All") for v in dropdowns) + (not self.latest_only.get())
+
+    def _update_filters_button(self) -> None:
+        if not hasattr(self, "filters_button"):
+            return
+        n = self._active_filters()
+        self.filters_button.configure(text=f"Filters ({n})" if n else "Filters")
+
+    def _data_actions_height(self) -> int:
+        """The height the actions want with a production row selected (the taller kind): the default divider
+        leaves them that much, so they show without scrolling when the sidebar has the room."""
+        self.data_split.update_idletasks()
+        kinds = max(self.prod_actions.winfo_reqheight(), self.conv_actions.winfo_reqheight())  # date + note
+        shown = self.data_actions_pane.content.winfo_reqheight() - self.data_actions.winfo_reqheight()
+        return kinds + shown
+
+    def _place_data_divider(self) -> None:
+        """Put the divider when the sidebar changes height: the list keeps the height the divider was dragged
+        to, else gets the space the actions leave, but at least DATA_LIST_FRACTION of it; the actions pane
+        never gets less than its minimum (it scrolls)."""
+        total = self.data_split.winfo_height()
+        if total <= 1 or total == self._data_split_height:
+            return
+        self._data_split_height = total
+        wanted = self.state.data_list_height or max(int(total * DATA_LIST_FRACTION),
+                                                    total - self._data_actions_height() - 8)
+        self.data_split.sash_place(0, 0, max(150, min(wanted, total - 60)))
+
+    def _data_divider_moved(self) -> None:
+        try:
+            self.state.data_list_height = int(self.data_split.sash_coord(0)[1])
+        except tk.TclError:
+            return
+        self._save_state()
+
     def _show_data_actions(self, kind: str) -> None:
         """The actions under the list: the convergence group's schemes, or the production comparison buttons."""
         if kind == self._data_actions:
             return
-        shown, hidden = (self.conv_actions, self.prod_actions) if kind == "conv" else (self.prod_actions, self.conv_actions)
-        hidden.pack_forget()
-        shown.pack(fill=tk.X, after=self.data_tree)
+        conv = kind == "conv"
+        for frame, show in ((self.conv_actions, conv), (self.prod_actions, not conv),
+                            (self.conv_buttons, conv), (self.prod_buttons, not conv)):
+            if show:
+                frame.pack(fill=tk.X)
+            else:
+                frame.pack_forget()
         self._data_actions = kind
+        self.data_actions_pane.refresh()
 
     def _on_data_select(self) -> None:
         tree = self.data_tree
@@ -954,8 +1085,7 @@ class ConvergenceApp:
         packages = [p for p in every if p.complete]
         hidden = len(every) - len(packages)
         self.production_hidden.configure(
-            text=f"{hidden} package(s) without second-order data hidden (first-order-only *_1d files or empty "
-                 "ones: no two-phonon spectra, rates or T1)." if hidden else "")
+            text=f"{hidden} packages hidden: no second-order data" if hidden else "")
         self._production_setups = production_setups(packages)
 
     def _refresh_production(self) -> None:
@@ -1082,6 +1212,11 @@ class ConvergenceApp:
         versions = self._production_setups.get(package.setup_key, [])
         return versions if any(p.key == package.key for p in versions) else [package]
 
+    def production_package_at(self, path) -> ProductionPackage | None:
+        """The registered production package of a path (any version of any setup), or None."""
+        key = str(path)
+        return next((p for versions in self._production_setups.values() for p in versions if p.key == key), None)
+
     def production_session(self, package: ProductionPackage) -> ProductionSession:
         """One session per package, shared by every comparison tab (its results and caches)."""
         if package.key not in self._sessions:
@@ -1116,6 +1251,74 @@ class ConvergenceApp:
             tab.render_current()
             self._save_state()
         return tab
+
+    def new_phonon_viewer(self, package: ProductionPackage | None = None, state: dict | None = None,
+                          *, select: bool = True) -> PhononViewerTab | None:
+        """A phonon viewer tab of a production package (or restored from ``state``)."""
+        if state is None:
+            if package is None:
+                return None
+            self._viewer_count += 1
+            state = {"key": f"phonons:{self._viewer_count}", "title": f"Phonons: {package.label}",
+                     "path": str(package.path)}
+        else:
+            try:
+                self._viewer_count = max(self._viewer_count, int(str(state["key"]).rsplit(":", 1)[-1]))
+            except ValueError:
+                pass
+        tab = PhononViewerTab(self.notebook.body, self, state["key"], state.get("title") or state["key"], state)
+        self.tabs[tab.key] = tab
+        self._tab_by_tabid[str(tab)] = tab
+        self.notebook.add(tab, text=tab.title)
+        self._update_empty_state()
+        if select:
+            self.notebook.select(tab)
+            self._sync_controls_to_tab(tab)
+            tab.render_current()
+            self._save_state()
+        return tab
+
+    def new_thermal_tab(self, packages: list[ProductionPackage] | None = None, state: dict | None = None,
+                        *, select: bool = True) -> ThermalTab | None:
+        """A temperature tab of production packages, all in one tab (or restored from ``state``)."""
+        if state is None:
+            if not packages:
+                return None
+            self._thermal_count += 1
+            names = ", ".join(p.label for p in packages) if len(packages) <= 3 else f"{len(packages)} packages"
+            state = {"key": f"thermal:{self._thermal_count}", "title": f"Temperature: {names}",
+                     "paths": [str(p.path) for p in packages]}
+        else:
+            try:
+                self._thermal_count = max(self._thermal_count, int(str(state["key"]).rsplit(":", 1)[-1]))
+            except ValueError:
+                pass
+        tab = ThermalTab(self.notebook.body, self, state["key"], state.get("title") or state["key"], state)
+        self.tabs[tab.key] = tab
+        self._tab_by_tabid[str(tab)] = tab
+        self.notebook.add(tab, text=tab.title)
+        self._update_empty_state()
+        if select:
+            self.notebook.select(tab)
+            self._sync_controls_to_tab(tab)
+            tab.render_current()
+            self._save_state()
+        return tab
+
+    def thermal_from_selection(self) -> None:
+        packages = self._selected_production()
+        if not packages:
+            messagebox.showinfo("No package", "Select a production package first.")
+            return
+        self.new_thermal_tab(packages)
+
+    def phonon_viewer_from_selection(self) -> None:
+        packages = self._selected_production()
+        if not packages:
+            messagebox.showinfo("No package", "Select a production package first.")
+            return
+        for package in packages:
+            self.new_phonon_viewer(package)
 
     def new_comparison_from_selection(self) -> None:
         self.new_comparison(self._selected_production())
@@ -1597,7 +1800,7 @@ class ConvergenceApp:
     def _show_view_panel(self, tab: PackTab | ComparisonTab | None) -> None:
         """The View sidebar tab follows the open tab: a comparison's entries, view options and production
         settings (ComparisonTab.controls) while it is open, else the convergence view controls."""
-        panel = tab.controls if isinstance(tab, ComparisonTab) else self.view_scroll
+        panel = tab.controls if isinstance(tab, (ComparisonTab, PhononViewerTab, ThermalTab)) else self.view_scroll
         for child in self.view_tab.winfo_children():
             if child is not panel and child.winfo_manager():
                 child.pack_forget()
@@ -1606,7 +1809,7 @@ class ConvergenceApp:
 
     def _sync_controls_to_tab(self, tab: PackTab | ComparisonTab) -> None:
         self._show_view_panel(tab)
-        if isinstance(tab, ComparisonTab):  # its controls are its own panel in the View tab
+        if isinstance(tab, (ComparisonTab, PhononViewerTab, ThermalTab)):  # its controls: its own View panel
             self.mode_tree.delete(*self.mode_tree.get_children())
             self._column_combo["values"] = []
             for child in self.columns_frame.winfo_children():
@@ -1866,7 +2069,8 @@ class ConvergenceApp:
     # -- save/export -------------------------------------------------------
 
     def _default_output(self, tab: PackTab | ComparisonTab, suffix: str) -> Path:
-        folder = "comparison" if isinstance(tab, ComparisonTab) else "convergence"
+        folder = ("comparison" if isinstance(tab, ComparisonTab) else "phonons" if isinstance(tab, PhononViewerTab)
+                  else "thermal" if isinstance(tab, ThermalTab) else "convergence")
         return Path("figures") / folder / f"{tab.save_stem()}{suffix}"
 
     def _fill_save_menu(self, menu: tk.Menu) -> None:
@@ -1882,6 +2086,9 @@ class ConvergenceApp:
         if tab is None:
             return
         fmt = fmt.lower() if fmt.lower() in ("png", "svg", "pdf") else "png"
+        if isinstance(tab, PhononViewerTab):
+            self._save_viewer_image(tab)
+            return
         paper = bool(self.paper_figures.get())
         figure = tab.canonical_figure(paper=paper)
         default = self._default_output(tab, f".{fmt}")
@@ -1905,6 +2112,24 @@ class ConvergenceApp:
         finally:
             plt.close(figure)
         self.set_status(f"Saved figure: {path}")
+
+    def _save_viewer_image(self, tab: PhononViewerTab) -> None:
+        """The phonon viewer's 3D view as a PNG (twice the window's resolution, smoothed)."""
+        default = self._default_output(tab, ".png")
+        default.parent.mkdir(parents=True, exist_ok=True)
+        path = filedialog.asksaveasfilename(
+            title="Save image (PNG)", initialdir=str(default.parent), initialfile=default.name,
+            defaultextension=".png", filetypes=[("PNG", "*.png"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        path = Path(path).with_suffix(".png")
+        try:
+            tab.save_image(path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Save failed", str(exc))
+            return
+        self.set_status(f"Saved image: {path}")
 
     def export_csv(self) -> None:
         tab = self.active_tab
@@ -1954,6 +2179,8 @@ class ConvergenceApp:
             geometry = self.state.geometry
         tabs = [tab.state() for tab in self.tabs.values() if isinstance(tab, PackTab)]
         comparisons = [tab.state() for tab in self.tabs.values() if isinstance(tab, ComparisonTab)]
+        viewers = [tab.state() for tab in self.tabs.values() if isinstance(tab, PhononViewerTab)]
+        thermal = [tab.state() for tab in self.tabs.values() if isinstance(tab, ThermalTab)]
         self.state = GuiState(
             geometry=geometry,
             filters={
@@ -1968,6 +2195,9 @@ class ConvergenceApp:
             comparisons=comparisons,
             experiment_dir=self.state.experiment_dir,
             paper_figures=bool(self.paper_figures.get()),
+            phonon_viewers=viewers,
+            thermal_tabs=thermal,
+            data_list_height=self.state.data_list_height,
         )
         try:
             save_state(self.state)
@@ -2028,6 +2258,24 @@ class ConvergenceApp:
                 self.new_comparison(state=saved, select=False)
             except Exception:  # noqa: BLE001 -- a comparison that cannot be rebuilt is left out
                 LOGGER.exception("cannot restore comparison %s", saved.get("key"))
+                continue
+            restored = True
+        for saved in self.state.phonon_viewers:
+            if saved.get("key") in self.tabs:
+                continue
+            try:
+                self.new_phonon_viewer(state=saved, select=False)
+            except Exception:  # noqa: BLE001 -- a viewer that cannot be rebuilt is left out
+                LOGGER.exception("cannot restore phonon viewer %s", saved.get("key"))
+                continue
+            restored = True
+        for saved in self.state.thermal_tabs:
+            if saved.get("key") in self.tabs:
+                continue
+            try:
+                self.new_thermal_tab(state=saved, select=False)
+            except Exception:  # noqa: BLE001 -- a temperature tab that cannot be rebuilt is left out
+                LOGGER.exception("cannot restore temperature tab %s", saved.get("key"))
                 continue
             restored = True
         if restored:

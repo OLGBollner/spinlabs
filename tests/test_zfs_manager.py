@@ -3,7 +3,7 @@ import pytest
 
 from spinlabs.constants import CONSTANTS
 from spinlabs.models import PhononSpectrum, RawZFSData, ZFSTensor
-from spinlabs.zfs_manager import ZFSManager
+from spinlabs.zfs_manager import ZFSManager, fill_offdiag_from_diagonal
 
 
 class TestZFSManager:
@@ -469,3 +469,19 @@ class TestZFSManager:
         T_j = T_crystal * CONSTANTS["MHz2J"]
         wrong = R @ T_j @ R.T
         assert not np.allclose(wrong, expected, atol=1e-24)
+
+
+def test_fill_without_a_x_e_leaves_those_pairs_empty():
+    labels = ["A1", "Ex", "Ey", "A1"]
+    diag = np.diag([4.0, 9.0, 9.0, 1.0])
+    with_axe = [diag.copy() for _ in range(3)]
+    n, n_axe, _ = fill_offdiag_from_diagonal(labels, set(), *with_axe)
+    assert n_axe == 4
+    without = [diag.copy() for _ in range(3)]
+    n2, n2_axe, _ = fill_offdiag_from_diagonal(labels, set(), *without, a_x_e=False)
+    assert (n2, n2_axe) == (n - 4, 0)
+    a_x_e = np.zeros((4, 4), bool)
+    a_x_e[np.ix_([0, 3], [1, 2])] = a_x_e[np.ix_([1, 2], [0, 3])] = True
+    for V, W in zip(with_axe, without):
+        assert np.all(W[a_x_e] == 0) and np.allclose(W[~a_x_e], V[~a_x_e])
+    assert np.any(with_axe[1][a_x_e] != 0)  # V_pm: the A x E fill it now leaves out

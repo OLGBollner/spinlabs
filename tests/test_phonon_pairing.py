@@ -426,3 +426,44 @@ def test_conv_without_phonon_path_packages_the_defects_spectrum(tmp_path, monkey
     assert ("phonon", "phonon_data.npz") in registered
     (meta,) = packs.values()
     assert meta["phonon_file"] is None and meta["aligned"] is None
+
+
+def test_full_spectrum_of_accepts_symmetrization_rounding_but_not_a_rotation_or_a_flip(tmp_path):
+    """ClV_576: the reduced file's vectors differ from the full spectrum's by symmetrization's re-mixing of
+    accidentally degenerate modes (1 - cos up to 2e-6): the same modes. A rotation inside a pair is not."""
+    full, reduced = _pair(tmp_path, stub="_aligned")
+
+    def save_full(vectors):
+        _spectrum(vectors, aligned=True).save(full)
+
+    eps = 2e-3  # mixes modes 0 and 1 by 2e-3: 1 - cos = 2e-6, components off by 2e-3
+    mixed = np.eye(3)
+    mixed[0] = [np.sqrt(1 - eps**2), eps, 0.0]
+    save_full(mixed)
+    assert full_spectrum_of(reduced) == full
+    theta = np.radians(10.0)  # a finite rotation inside the (0, 1) pair, as aligning a pair does
+    save_full([[np.cos(theta), np.sin(theta), 0.0], [-np.sin(theta), np.cos(theta), 0.0], [0.0, 0.0, 1.0]])
+    with pytest.raises(ValueError, match="1 of 2 kept modes"):
+        full_spectrum_of(reduced)
+    save_full([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])  # a flipped vector
+    with pytest.raises(ValueError, match="different vectors"):
+        full_spectrum_of(reduced)
+
+
+def test_full_spectrum_of_takes_the_legacy_phonons_npz_for_an_unaligned_file(tmp_path):
+    """DiV_128: phonon_data_sym252.npz next to phonons.npz, no phonon_data.npz."""
+    full, reduced = _pair(tmp_path)  # phonon_data.npz + phonon_data_sym2.npz, unaligned
+    legacy = full.rename(tmp_path / "phonons.npz")
+    assert full_spectrum_of(reduced) == legacy
+    _spectrum(np.eye(3)[:2]).save(legacy)  # still checked: a phonons.npz of other modes is refused
+    with pytest.raises(ValueError, match="has 2 modes"):
+        full_spectrum_of(reduced)
+    legacy.unlink()
+    with pytest.raises(ValueError, match="phonon_data.npz or phonons.npz"):
+        full_spectrum_of(reduced)
+    # an aligned file never pairs with phonons.npz
+    full_a, reduced_a = _pair(tmp_path / "a", stub="_aligned")
+    full_a.unlink()
+    _spectrum(FULL).save(tmp_path / "a" / "phonons.npz")
+    with pytest.raises(ValueError, match="no full spectrum phonon_data_aligned.npz next"):
+        full_spectrum_of(reduced_a)

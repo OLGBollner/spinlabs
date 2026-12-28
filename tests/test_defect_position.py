@@ -44,6 +44,8 @@ class TestFindDefect:
         # coincide with the removed site (up to a periodic image).
         disp = (loc.frac_coords - removed.frac_coords + 0.5) % 1.0 - 0.5
         assert np.allclose(disp, 0.0, atol=1e-6)
+        assert len(loc.sites) == 1 and np.allclose(loc.sites[0], loc.frac_coords)  # the missing atom
+        assert loc.site_species == ("Si",)
 
     def test_interstitial_position(self):
         struct = _diamond_si_supercell(n=4)
@@ -84,6 +86,56 @@ class TestFindDefectExtended:
         midpoint = np.mean([r.frac_coords for r in removed], axis=0)
         disp = (loc.frac_coords - midpoint + 0.5) % 1.0 - 0.5
         assert np.allclose(disp, 0.0, atol=1e-6)
+        # each missing atom on its own site (in either order, up to a periodic image)
+        assert len(loc.sites) == 2
+        for r in removed:
+            gaps = [np.abs((site - r.frac_coords + 0.5) % 1.0 - 0.5).max() for site in loc.sites]
+            assert min(gaps) < 1e-6
+
+    def test_a_divacancy_site_with_an_atom_on_it_is_left_out(self):
+        """A vacancy beside a lone impurity near the next site (ClV-like): the shell reads as a divacancy, but only
+        the empty site is a missing atom."""
+        struct = _diamond_si_supercell()
+        partner = min((i for i in range(len(struct)) if i != 5), key=lambda i: struct.get_distance(5, i))
+        empty = struct[5].frac_coords.copy()
+        # 0.8 Å towards the empty site (0.34 bond lengths from its own): its other bonds stretched past the cutoff
+        impurity = struct[partner].coords + 0.8 * (struct[5].coords - struct[partner].coords) / struct.get_distance(5, partner)
+        keep = [s for i, s in enumerate(struct) if i not in (5, partner)]
+        defect_struct = Structure(struct.lattice, [s.specie for s in keep] + ["Cl"],
+                                  [s.coords for s in keep] + [impurity], coords_are_cartesian=True)
+        vacancies = [d for d in find_defect(defect_struct) if d.defect_class in ("vacancy", "divacancy")]
+        assert len(vacancies) == 1 and vacancies[0].defect_class == "divacancy"
+        (site,) = vacancies[0].sites
+        assert np.abs((site - empty + 0.5) % 1.0 - 0.5).max() < 1e-6
+        assert vacancies[0].site_species == ("Si",)
+
+    def test_the_missing_atoms_of_a_divacancy_in_sic_are_one_si_and_one_c(self):
+        """In a two-element host the shell around a missing atom is the other element: the missing atom's element
+        is the one the shell bonds to."""
+        prim = Structure([[0, 2.18, 2.18], [2.18, 0, 2.18], [2.18, 2.18, 0]], ["Si", "C"],
+                         [[0, 0, 0], [0.25, 0.25, 0.25]])
+        struct = prim.copy().make_supercell([3, 3, 3])
+        si = next(i for i, s in enumerate(struct) if s.specie.symbol == "Si")
+        c = min((i for i in range(len(struct)) if i != si), key=lambda i: struct.get_distance(si, i))
+        removed = {"Si": struct[si].frac_coords.copy(), "C": struct[c].frac_coords.copy()}
+        keep = [s for i, s in enumerate(struct) if i not in (si, c)]
+        (loc,) = find_defect(Structure(struct.lattice, [s.specie for s in keep], [s.frac_coords for s in keep]))
+        assert loc.defect_class == "divacancy" and sorted(loc.site_species) == ["C", "Si"]
+        for site, element in zip(loc.sites, loc.site_species):
+            assert np.abs((site - removed[element] + 0.5) % 1.0 - 0.5).max() < 1e-6
+
+    def test_divacancy_sites_across_the_cell_edge(self):
+        """A divacancy whose shell straddles the cell boundary: both sites still land on the removed atoms."""
+        struct = _diamond_si_supercell()
+        struct.translate_sites(list(range(len(struct))), -struct[5].frac_coords, to_unit_cell=True)  # 5 at 0
+        partner = min((i for i in range(len(struct)) if i != 5), key=lambda i: struct.get_distance(5, i))
+        removed = [struct[5].frac_coords.copy(), struct[partner].frac_coords.copy()]
+        keep = [s for i, s in enumerate(struct) if i not in (5, partner)]
+        defect_struct = Structure(struct.lattice, [s.specie for s in keep], [s.frac_coords for s in keep])
+        (loc,) = find_defect(defect_struct)
+        assert loc.defect_class == "divacancy"
+        for r in removed:
+            assert min(np.abs((site - r + 0.5) % 1.0 - 0.5).max() for site in loc.sites) < 1e-6
 
     def test_substitutional_identification(self):
         struct = _diamond_si_supercell()

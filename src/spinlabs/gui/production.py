@@ -17,7 +17,7 @@ direct model and the temperatures in the key.
 from __future__ import annotations
 
 from concurrent.futures import BrokenExecutor, CancelledError, ProcessPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import multiprocessing
@@ -56,8 +56,9 @@ T1_STATES = ("lowest |m_s|", "highest |m_s|", "m_s = -S")
 _DATE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 
-CACHE_FORMAT = 2  # bump when the layout of the cached files changes
+CACHE_FORMAT = 3  # bump when the layout of the cached files changes
 KEEP_RESULTS = 3  # results kept in memory per kind (and T1 state); older ones come back from the disk cache
+KEEP_COUPLING_FILES = 2  # coupling files kept loaded for the rates (one NV_512 file is ~60 MB)
 _CODE_FINGERPRINT: str | None = None
 
 
@@ -98,8 +99,8 @@ class ProductionPackage:
     # Whether it holds second-order data (pairs, or central -Q runs): without it there is no two-phonon spectral
     # function, rate or T1. Older first-order-only packages (*_1d.npz) and empty ones are not complete.
     complete: bool = True
-    # Registry id (a full-decontamination set: its newest file). Within a setup the highest id is the latest
-    # data, as registry.find_packaged(latest=True) picks it.
+    # Registry id (a full-decontamination set: its newest file). Within a setup the latest data is the latest
+    # folder date, the id breaking ties (registry.version_key), as registry.find_packaged(latest=True) picks it.
     registered: int = 0
     # The AO dataset of a full-decontamination set: its high-spin sublevel file (e.g. ms_1), the m_s = S
     # determinant with the AO occupations, here on its own as an AO package (central differences, the set's step)
@@ -215,7 +216,7 @@ def production_packages(conn=None, *, complete_only: bool = True) -> list[Produc
     # Filtered after a decontamination set's sublevel files are merged: one first-order-only file makes the set
     # incomplete
     packages = [p for p in out.values() if p.complete or not complete_only]
-    packages.sort(key=lambda p: -p.registered)  # newest first within each setup
+    packages.sort(key=lambda p: registry.version_key(p.path, p.registered), reverse=True)  # newest first per setup
     return sorted(packages, key=lambda p: (p.defect, p.cell or 0, p.setup[2], p.step if p.step is not None else -1))
 
 
@@ -255,7 +256,7 @@ def production_setups(packages: list[ProductionPackage]) -> dict[str, list[Produ
     for package in packages:
         groups.setdefault(package.setup_key, []).append(package)
     for versions in groups.values():
-        versions.sort(key=lambda p: -p.registered)
+        versions.sort(key=lambda p: registry.version_key(p.path, p.registered), reverse=True)
     return groups
 
 
@@ -418,7 +419,7 @@ def experiment_t1(series: list[ExperimentSeries], which: str) -> list[tuple[Expe
 class Settings:
     """What the couplings and rates of a comparison are computed with (production defaults)."""
 
-    pairs: str = "sqrt"
+    pairs: str = "sqrt-bg"  # the paper's production pair treatment (pipeline.PAIR_MODES)
     mirror_projection: bool = pipeline.PRODUCTION_COUPLING_OPTIONS["mirror_projection"]
     direct: str = pipeline.PRODUCTION_DIRECT
     sigma: float = pipeline.DEFAULT_SIGMA_MEV
@@ -426,6 +427,15 @@ class Settings:
     t_max: float = pipeline.PRODUCTION_T_END
     t_step: float = pipeline.PRODUCTION_T_STEP
     b_field_mt: float = 0.0  # axial magnetic field (mT): Zeeman-splits +m and -m, moves every gap
+    # the modes kept by IPR (ipr_min <= IPR <= ipr_max; None: no bound): every result uses only those modes
+    ipr_min: float | None = None
+    ipr_max: float | None = None
+    # the spectral functions of the couplings per dimensionless phonon coordinate q = Q sqrt(2 omega / hbar) (as
+    # the rates use them: True), or with that sqrt(hbar / 2 omega) per mode taken out (dD/dQ). Spectral only
+    zero_point: bool = True
+    # keep the pairs at zero frequency gap by symmetry in the two-phonon rates, T2's dephasing and the 2D spectral
+    # function (pipeline.zero_gap_pairs_left_out: one switch for T1 and T2); the diagonal treatment always keeps them
+    keep_zero_gap: bool = False
 
     def __post_init__(self):
         if self.pairs not in PAIR_TREATMENTS:
@@ -438,18 +448,32 @@ class Settings:
             raise ValueError("temperatures: need 0 < T min < T max and a positive step")
         if not np.isfinite(self.b_field_mt):
             raise ValueError(f"B must be a number of mT, got {self.b_field_mt}")
+        for bound in (self.ipr_min, self.ipr_max):
+            if bound is not None and not 0 < bound <= 1:
+                raise ValueError(f"an IPR bound must lie in (0, 1], got {bound}")
+        if self.ipr_min is not None and self.ipr_max is not None and not self.ipr_min < self.ipr_max:
+            raise ValueError(f"the IPR range needs min < max, got {self.ipr_min} and {self.ipr_max}")
 
     @property
     def temperatures(self) -> np.ndarray:
         return np.arange(self.t_min, self.t_max + 0.5 * self.t_step, self.t_step)
 
+    @property
+    def ipr_range(self) -> tuple[float, float] | None:
+        """(lowest, highest) IPR of the modes kept, or None when every mode is kept."""
+        if self.ipr_min is None and self.ipr_max is None:
+            return None
+        return (0.0 if self.ipr_min is None else float(self.ipr_min), np.inf if self.ipr_max is None else float(self.ipr_max))
+
     def coupling_key(self) -> tuple:
-        return (self.pairs, bool(self.mirror_projection))
+        key = (self.pairs, bool(self.mirror_projection))
+        return key + (("ipr", *self.ipr_range),) if self.ipr_range else key  # every mode: the earlier cache keys
 
     def rate_key(self) -> tuple:
         key = (*self.coupling_key(), self.direct, float(self.sigma), float(self.t_min), float(self.t_max),
                float(self.t_step))
-        return key + (float(self.b_field_mt),) if self.b_field_mt else key  # B = 0 keeps the earlier cache keys
+        key = key + (float(self.b_field_mt),) if self.b_field_mt else key  # B = 0 keeps the earlier cache keys
+        return key + ("zero_gap",) if self.keep_zero_gap else key
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -478,8 +502,20 @@ class Couplings:
     spin: float
     convention: str
     phonon_file: str | None
-    coupling_path: Path  # the coupling file as the manager wrote it (J), for rate_series
+    coupling_path: Path  # the coupling file of every mode as the manager wrote it (J); the rates zero those not kept
     spectrum_path: Path  # its phonon spectrum (labels, groups), for the Debye direct rate
+    iprs: np.ndarray | None = None  # inverse participation ratio per mode (None: the spectrum has no eigenvectors)
+    kept: np.ndarray | None = None  # the modes in the IPR range (bool per mode; None: every mode)
+    # with an IPR range, the couplings of every mode before it zeroed those outside (to draw them faded)
+    unfiltered_first: dict[str, np.ndarray] | None = None
+    unfiltered_second: dict[str, np.ndarray] | None = None
+
+    def kept_iprs(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """(energies, IPR) of the modes kept, or None without the IPR."""
+        if self.iprs is None:
+            return None
+        keep = np.ones(len(self.frequencies), bool) if self.kept is None else self.kept
+        return self.frequencies[keep], self.iprs[keep]
 
 
 @dataclass
@@ -491,10 +527,90 @@ class Rates:
     direct: str  # the direct model used (gaussian when Debye could not be fitted)
     warnings: list[str] = field(default_factory=list)
     b_field_mt: float = 0.0
+    # pure dephasing per coherence (pipeline.coherence_key) and the zero-gap pairs' part of it (1/s)
+    dephasing: dict[str, np.ndarray] | None = None
+    dephasing_zero_gap: dict[str, np.ndarray] | None = None
+    zero_gap_kept: bool = False
+    # D(T) - D(0) from the second-order Delta0 couplings (pipeline.zfs_thermal_shift), MHz per temperature
+    d_shift_mhz: np.ndarray | None = None
+    d_zero_point_mhz: float = 0.0
+    d_unsigned: int = 0  # modes left out of it: no tensor to sign their V2_00
 
     def total(self, processes) -> dict[str, np.ndarray]:
         directions = next(iter(self.rates.values())).keys()
         return {d: sum(np.asarray(self.rates[p][d], dtype=float) for p in processes) for d in directions}
+
+    def series(self) -> pipeline.RateSeries:
+        """As a pipeline.RateSeries (for pipeline.t2_series)."""
+        return pipeline.RateSeries(self.temperatures, self.rates, {}, self.spin, self.zfs_mev, dephasing=self.dephasing,
+                                   dephasing_zero_gap=self.dephasing_zero_gap, zero_gap_kept=self.zero_gap_kept)
+
+
+def zero_point_amplitude(frequencies_mev) -> np.ndarray:
+    """sqrt(hbar / 2 omega) of each mode in Angstrom sqrt(amu): the normal-coordinate length of one unit of the
+    dimensionless phonon coordinate q = Q sqrt(2 omega / hbar) the couplings are per (PhononSpectrum.get_phonon_pert).
+    inf for omega <= 0."""
+    from scipy import constants as Cn
+
+    from spinlabs.constants import CONSTANTS
+
+    omega = np.asarray(frequencies_mev, float) * CONSTANTS["meV2rads"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q0 = np.sqrt(Cn.hbar / (2.0 * omega)) / CONSTANTS["ang_amu2SI"]
+    return np.where(omega > 0, q0, np.inf)
+
+
+def per_normal_coordinate(c: Couplings) -> Couplings:
+    """The couplings with the zero-point amplitude taken out: dD/dQ_i = V_i / sqrt(hbar / 2 omega_i) in
+    MHz / (Angstrom sqrt(amu)), and the second order over both modes' (MHz / (Angstrom^2 amu)). A mode with
+    omega <= 0 gets 0."""
+    f = 1.0 / zero_point_amplitude(c.frequencies)
+    pair = np.outer(f, f)
+
+    def first(d):
+        return None if d is None else {k: np.asarray(v, float) * f for k, v in d.items()}
+
+    def second(d):
+        return None if d is None else {k: np.asarray(v, float) * pair if np.ndim(v) == 2 else v for k, v in d.items()}
+
+    return replace(c, first=first(c.first), second=second(c.second), unfiltered_first=first(c.unfiltered_first),
+                   unfiltered_second=second(c.unfiltered_second))
+
+
+def pair_kept(kept: np.ndarray) -> np.ndarray:
+    """The second-order pairs (i, j) an IPR range keeps: those with at least one mode in it. A pair of a
+    localized and a delocalized mode still moves the atoms near the defect, so it acts locally as well."""
+    kept = np.asarray(kept, bool)
+    return np.logical_or.outer(kept, kept)
+
+
+def keep_modes(data: SpinPhononCouplingData, kept: np.ndarray) -> SpinPhononCouplingData:
+    """``data`` with the couplings of the modes not ``kept`` zeroed: their first order, and the second-order
+    pairs of two such modes (pair_kept). The modes stay (the same energies and indices), but add nothing to
+    any rate beyond their pairs with kept modes."""
+    kept = np.asarray(kept, bool)
+    first = {k: np.where(kept, np.asarray(getattr(data, k)), 0) for k in ("V_0_0", "V_p_m", "V_0_pm")}
+    second = {k: None if getattr(data, k) is None else np.where(pair_kept(kept), np.asarray(getattr(data, k)), 0)
+              for k in ("V2_0_0", "V2_p_m", "V2_0_pm")}
+    return replace(data, **first, **second)
+
+
+# the IPR slider's track: 1 (one atom) down to 1/1000 (delocalized over a 1000-atom cell); a handle at the
+# bottom end is no lower bound, so a larger cell's lowest IPRs are still kept
+IPR_SLIDER_RANGE = (1e-3, 1.0)
+IPR_SMEAR_REACH = 3.0  # the smeared IPR is left out (NaN) farther than this many sigma from every mode
+
+
+def smeared_ipr(frequencies, iprs, res: float, sigma: float) -> tuple[np.ndarray, np.ndarray]:
+    """The IPR with the spectral functions' Gaussian smearing (MathUtils.smear_data, same grid): the mean IPR of
+    the modes near each energy, sum_i IPR_i g(w - w_i) / sum_i g(w - w_i), so the mode density does not enter.
+    NaN where no mode lies within IPR_SMEAR_REACH sigma (there it would be the IPR of a far-off tail)."""
+    omega, weighted = MathUtils.smear_data(frequencies, iprs, res, sigma)
+    _omega, density = MathUtils.smear_data(frequencies, np.ones(len(frequencies)), res, sigma)
+    floor = np.exp(-0.5 * IPR_SMEAR_REACH**2) / (sigma * np.sqrt(2 * np.pi))  # one mode's g at the reach
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = np.where(density >= floor, weighted / density, np.nan)
+    return np.asarray(omega, dtype=float), np.asarray(mean, dtype=float)
 
 
 def rate_direction(spin: float, channel: str, sign: int = 1) -> str:
@@ -558,6 +674,7 @@ class ProductionSession:
         self._died: dict[tuple, int] = {}  # times the worker process died on a computation
         self._lock = threading.Lock()
         self._digest: str | None = None
+        self._coupling_files: dict[Path, SpinPhononCouplingData] = {}  # loaded coupling files, for the rates
 
     # -- the asynchronous front -------------------------------------------------------------------------
 
@@ -677,7 +794,9 @@ class ProductionSession:
         if kind == "couplings":
             return settings.coupling_key()
         if kind in ("spectral", "spectral_map"):
-            return (*settings.coupling_key(), float(settings.sigma))
+            key = (*settings.coupling_key(), float(settings.sigma))
+            key = key if settings.zero_point else (*key, "per_Q")  # scaled: the earlier cache keys
+            return (*key, "zero_gap") if settings.keep_zero_gap else key
         return settings.rate_key()
 
     # -- couplings --------------------------------------------------------------------------------------
@@ -695,6 +814,42 @@ class ProductionSession:
         return self.cache_dir / f"{kind}_{hashlib.sha1(text.encode()).hexdigest()[:16]}"
 
     def compute_couplings(self, settings: Settings) -> Couplings:
+        """The couplings with the production settings; with an IPR range, those of every mode (computed once and
+        kept) with the first order of the modes outside it and the pairs of two such modes zeroed (pair_kept).
+        The rates zero the same ones in the coupling file of every mode (:meth:`rate_couplings`)."""
+        if settings.ipr_range is None:
+            return self._all_mode_couplings(settings)
+        c = self.get("couplings", replace(settings, ipr_min=None, ipr_max=None))
+        if c.iprs is None:
+            raise RuntimeError("an IPR range needs the modes' IPR, and this phonon spectrum has no eigenvectors")
+        lo, hi = settings.ipr_range
+        kept = (c.iprs >= lo) & (c.iprs <= hi)
+        mask = pair_kept(kept)
+        return replace(c, first={k: np.where(kept, v, 0.0) for k, v in c.first.items()},
+                       second={k: np.where(mask, v, 0.0) for k, v in c.second.items()}, kept=kept,
+                       unfiltered_first=c.first, unfiltered_second=c.second)
+
+    def rate_couplings(self, c: Couplings) -> SpinPhononCouplingData:
+        """The couplings the rates of ``c`` use: its coupling file of every mode, loaded once and kept in memory
+        (KEEP_COUPLING_FILES), with the modes outside an IPR range zeroed (:func:`keep_modes`). A new range
+        therefore costs no file read or write."""
+        data = self._coupling_file(c.coupling_path)
+        return data if c.kept is None else keep_modes(data, c.kept)
+
+    def _coupling_file(self, path: Path, data: SpinPhononCouplingData | None = None) -> SpinPhononCouplingData:
+        """A coupling file, loaded (or ``data``, just loaded from it) and kept, the least recently used dropped."""
+        with self._lock:
+            data = self._coupling_files.pop(path, None) if data is None else data
+        if data is None:
+            data = SpinPhononCouplingData.load(str(path))
+        with self._lock:
+            self._coupling_files.pop(path, None)
+            self._coupling_files[path] = data
+            for old in list(self._coupling_files)[:-KEEP_COUPLING_FILES]:
+                del self._coupling_files[old]
+        return data
+
+    def _all_mode_couplings(self, settings: Settings) -> Couplings:
         folder = self._folder("couplings", settings.coupling_key())
         coupling_path, spectrum_path, meta_path = folder / "coupling.npz", folder / "spectrum.npz", folder / "meta.json"
         if not (coupling_path.is_file() and spectrum_path.is_file() and meta_path.is_file()):
@@ -716,26 +871,45 @@ class ProductionSession:
             }
             _write_atomic(meta_path, lambda tmp: tmp.write_text(json.dumps(meta)))
         meta = json.loads(meta_path.read_text())
-        data = SpinPhononCouplingData.load(str(coupling_path)).to_unit("MHz").frequencies_to_unit("meV")
-        symmetries = [str(s) for s in (PhononSpectrum.load(spectrum_path).symmetries or [])]
+        data = self._coupling_file(coupling_path, SpinPhononCouplingData.load(str(coupling_path)))
+        data = data.to_unit("MHz").frequencies_to_unit("meV")
+        spectrum = PhononSpectrum.load(spectrum_path)
+        symmetries = [str(s) for s in (spectrum.symmetries or [])]
+        iprs = spectrum.iprs
+        if iprs is None and spectrum.eigenvectors is not None and len(spectrum.eigenvectors):
+            iprs = spectrum.get_ipr()
+        if iprs is not None and len(iprs) != len(data.frequencies):
+            iprs = None  # not one value per coupling mode: leave it out rather than misplace it
         return Couplings(
             frequencies=np.asarray(data.frequencies, dtype=float),
             first={c: np.abs(np.asarray(getattr(data, k1), dtype=float)) for c, (k1, _k2) in CHANNEL_KEYS.items()},
             second={c: np.asarray(getattr(data, k2), dtype=float) for c, (_k1, k2) in CHANNEL_KEYS.items()},
             symmetries=symmetries, deg_groups=meta["deg_groups"], spin=float(meta["spin"]),
             convention=meta["convention"], phonon_file=meta["phonon_file"], coupling_path=coupling_path,
-            spectrum_path=spectrum_path,
+            spectrum_path=spectrum_path, iprs=None if iprs is None else np.asarray(iprs, dtype=float),
         )
 
     # -- spectral functions -----------------------------------------------------------------------------
 
     def compute_spectral(self, settings: Settings) -> dict:
         """One-phonon J1(w) = sum_i |V_i|^2 g(w - w_i) per channel (MHz^2/meV) and the two-phonon density along
-        its diagonal, J2(w, w), of the pair weights the two-phonon rate integrates (MHz^2/meV^2)."""
+        its diagonal, J2(w, w), of the pair weights the two-phonon rate integrates (MHz^2/meV^2); with
+        ``settings.zero_point`` off, of the couplings per normal coordinate (:func:`per_normal_coordinate`). ``ipr``: the IPR
+        on J1's grid with J1's smearing (:func:`smeared_ipr`) of every mode, the IPR range's or not, or None when
+        the spectrum has no IPR; ``kept``: with an IPR range, the share of the modes near each energy that it keeps
+        (the same smearing, on the same grid; NaN far from any mode), else None; ``kept_modes``: the energies of
+        the modes it keeps (meV), else None."""
         c = self.get("couplings", settings)
+        if not settings.zero_point:
+            c = per_normal_coordinate(c)
         sigma = float(settings.sigma)
-        out = {"one": {}, "two": {}}
         res1 = min(0.1, sigma / 10)
+        has_ipr = c.iprs is not None and len(c.iprs) > 0
+        ipr = smeared_ipr(c.frequencies, c.iprs, res1, sigma) if has_ipr else None
+        kept = (smeared_ipr(c.frequencies, c.kept.astype(float), res1, sigma)[1]
+                if has_ipr and c.kept is not None else None)
+        kept_modes = c.frequencies[c.kept] if has_ipr and c.kept is not None else None
+        out = {"one": {}, "two": {}, "ipr": ipr, "kept": kept, "kept_modes": kept_modes}
         for channel in CHANNELS:
             omega, density = MathUtils.smear_data(c.frequencies, c.first[channel] ** 2, res1, sigma)
             out["one"][channel] = (np.asarray(omega), np.asarray(density))
@@ -748,6 +922,8 @@ class ProductionSession:
         """J2(w_x, w_y) per channel: (w grid, w grid, density) of the pairs the rate integrates: without the
         zero-gap pairs, unless the pair treatment keeps them (pipeline.zero_gap_pairs_left_out)."""
         c = self.get("couplings", settings)
+        if not settings.zero_point:
+            c = per_normal_coordinate(c)
         sigma = float(settings.sigma)
         groups, n = self._rate_groups(c, settings), len(c.frequencies)
         zero_gap = TransitionRate.symmetry_zero_gap_pairs(n, groups) if groups is not None else np.zeros((n, n), bool)
@@ -766,7 +942,7 @@ class ProductionSession:
     def _rate_groups(c: Couplings, settings: Settings):
         """The degenerate groups the rate leaves the zero-gap pairs of out (TransitionRate.get_line_spectral_density),
         or None when the pair treatment keeps them."""
-        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs) else None
+        return c.deg_groups if pipeline.zero_gap_pairs_left_out(settings.pairs, settings.keep_zero_gap) else None
 
     def compute_rates(self, settings: Settings) -> Rates:
         c = self.get("couplings", settings)
@@ -779,8 +955,9 @@ class ProductionSession:
             b_field = float(settings.b_field_mt)
             try:
                 series = pipeline.rate_series(
-                    c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
+                    self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, spectrum=spectrum, b_field_mt=b_field,
+                    zero_gap_groups=c.deg_groups,
                 )
             except Exception as exc:  # noqa: BLE001 -- a spectrum the Debye fit cannot use
                 if direct != "debye":
@@ -788,29 +965,70 @@ class ProductionSession:
                 warnings.append(f"Debye direct rate not available ({exc}); Gaussian direct rate used")
                 direct = "gaussian"
                 series = pipeline.rate_series(
-                    c.coupling_path, temps, sigma=settings.sigma, has_second_order=True,
+                    self.rate_couplings(c), temps, sigma=settings.sigma, has_second_order=True,
                     degenerate_groups=self._rate_groups(c, settings), direct=direct, b_field_mt=b_field,
+                    zero_gap_groups=c.deg_groups,
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             arrays = {f"{p}:{d}": np.asarray(v, dtype=float) for p, by_d in series.rates.items() for d, v in by_d.items()}
+            for name, values in (("dephasing", series.dephasing), ("dephasing_zero_gap", series.dephasing_zero_gap)):
+                arrays.update({f"{name}@{k}": np.asarray(v, dtype=float) for k, v in (values or {}).items()})
+            shift = pipeline.zfs_thermal_shift(self.rate_couplings(c), series.temperatures, c.deg_groups)
 
             def write(tmp: Path) -> None:
                 with open(tmp, "wb") as handle:
                     np.savez(handle, temperatures=series.temperatures, spin=series.spin, zfs_mev=series.zfs_mev,
-                             direct=direct, warnings=np.array(json.dumps(warnings)), **arrays)
+                             direct=direct, warnings=np.array(json.dumps(warnings)),
+                             zero_gap_kept=series.zero_gap_kept, d_shift_mhz=shift.shift_mhz,
+                             d_zero_point_mhz=shift.zero_point_mhz, d_unsigned=shift.n_unsigned, **arrays)
 
             _write_atomic(path, write)
         with np.load(path, allow_pickle=True) as d:
             rates: dict[str, dict[str, np.ndarray]] = {}
+            dephasing: dict[str, dict[str, np.ndarray]] = {"dephasing": {}, "dephasing_zero_gap": {}}
             for key in d.files:
                 if ":" in key:
                     process, direction = key.split(":", 1)
                     rates.setdefault(process, {})[direction] = np.asarray(d[key], dtype=float)
+                elif "@" in key:
+                    name, coherence = key.split("@", 1)
+                    dephasing[name][coherence] = np.asarray(d[key], dtype=float)
             return Rates(
                 temperatures=np.asarray(d["temperatures"], dtype=float), rates=rates, spin=float(d["spin"]),
                 zfs_mev=float(d["zfs_mev"]), direct=str(d["direct"]), warnings=json.loads(str(d["warnings"])),
-                b_field_mt=float(settings.b_field_mt),
+                b_field_mt=float(settings.b_field_mt), dephasing=dephasing["dephasing"] or None,
+                dephasing_zero_gap=dephasing["dephasing_zero_gap"] or None, zero_gap_kept=bool(d["zero_gap_kept"]),
+                d_shift_mhz=np.asarray(d["d_shift_mhz"], dtype=float), d_zero_point_mhz=float(d["d_zero_point_mhz"]),
+                d_unsigned=int(d["d_unsigned"]),
             )
+
+    def compute_lines(self, settings: Settings) -> dict:
+        """J2 on the energy-conservation line of each channel's transition (rate_direction: d1 and d2), as the
+        two-phonon rate integrates it (TransitionRate.get_line_spectral_density, with the same couplings, pair
+        treatment, sigma, field and zero-gap rule as :meth:`compute_rates`): {channel: (omega, density, gap,
+        spin factor, direction)}. TransitionRate.two_phonon_integrand of a line at T, summed times the grid
+        spacing, is that transition's two-phonon rate at T."""
+        c = self.get("couplings", settings)
+        calculator = TransitionRate(self.rate_couplings(c))
+        calculator.b_field_mt = float(settings.b_field_mt)
+        calculator.data_2ph = calculator.data
+        lines = calculator.get_line_spectral_density(settings.sigma, degenerate_groups=self._rate_groups(c, settings))
+        out = {}
+        for channel in ("d1", "d2"):
+            direction = rate_direction(c.spin, channel)
+            omega, density, gap, factor = lines[direction]
+            if omega is None:
+                continue
+            out[channel] = (np.asarray(omega, dtype=float), np.asarray(density, dtype=float), float(gap),
+                            float(factor), direction)
+        return out
+
+    def compute_t2(self, settings: Settings, which: str) -> tuple[pipeline.T2Series, np.ndarray | None]:
+        """The phonon-limited T2 of the coherence ``which`` (pipeline.T2_COHERENCES) from the production processes
+        (as T1) and the pure dephasing, and D(T) - D(0) (MHz) on the same temperatures."""
+        r = self.get("rates", settings)
+        levels = pipeline.coherence_levels(r.spin, which)
+        return pipeline.t2_series(r.series(), *levels, pipeline.PRODUCTION_PROCESSES), r.d_shift_mhz
 
     def compute_t1(self, settings: Settings, which: str) -> tuple[np.ndarray, np.ndarray, str]:
         """(temperatures, T1 in s, initial state) from the production processes (direct + two-phonon)."""

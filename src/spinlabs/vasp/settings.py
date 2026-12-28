@@ -9,8 +9,10 @@ run's own INCAR is the one it ran with; a run without one falls back to its OUTC
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Keys that change how a calculation runs or what it writes, not its result.
@@ -171,6 +173,16 @@ def scf_problem(status: dict) -> str | None:
     return None
 
 
+# Run folders are read this many at a time: the cost is the file system's latency per small file (INCAR,
+# OSZICAR), not CPU, so threads overlap it (on Lustre, reading a 1150-run tree one file after another takes minutes)
+READ_THREADS = min(32, 4 * (os.cpu_count() or 1))
+
+
+def _run_settings_and_scf(run_dir: Path) -> tuple[dict[str, str] | None, dict | None]:
+    settings = run_settings(run_dir)
+    return settings, (None if settings is None else scf_status(run_dir, settings))
+
+
 def tree_settings(basis_dir: str | Path) -> dict:
     """Settings of a tree's input and runs.
 
@@ -183,12 +195,13 @@ def tree_settings(basis_dir: str | Path) -> dict:
     names: dict[str, dict[str, list[str]]] = {}
     run_names = []
     unconverged, unknown, moving = [], 0, []
-    for run_dir in sorted(p for p in (basis_dir / "runs").glob("*") if p.is_dir()):
-        settings = run_settings(run_dir)
+    run_dirs = sorted(p for p in (basis_dir / "runs").glob("*") if p.is_dir())
+    with ThreadPoolExecutor(max_workers=READ_THREADS) as pool:  # map keeps the sorted order
+        read = list(pool.map(_run_settings_and_scf, run_dirs))
+    for run_dir, (settings, scf) in zip(run_dirs, read):
         if settings is None:
             continue
         run_names.append(run_dir.name)
-        scf = scf_status(run_dir, settings)
         if scf["converged"] is False and not scf["non_scf"]:
             unconverged.append(run_dir.name)
         elif scf["converged"] is None and not scf["non_scf"]:

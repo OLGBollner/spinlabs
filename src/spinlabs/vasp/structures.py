@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -134,6 +135,16 @@ class DefectLocation:
     coordinates, and site_index is None. For an interstitial,
     frac_coords is the centroid of the close-pair cluster and
     neighbor_indices lists its (ambiguous) members.
+
+    sites: for a vacancy or divacancy, the estimated position of each
+    missing atom (fractional, in [0, 1)): a vacancy's is frac_coords,
+    a divacancy's two are one bond length apart about it
+    (_divacancy_sites). A site with an atom within OCCUPIED_SITE bond
+    lengths of it is left out: an impurity sits there (a vacancy next
+    to a substituent reads as a divacancy when the substituent is the
+    only atom of its species). Empty for the other classes.
+    site_species: the element of each site's missing atom, the one the
+    atoms around it bond to in the rest of the host (_missing_species).
     """
 
     defect_class: str  # "vacancy" | "divacancy" | "interstitial" | "substitutional"
@@ -141,6 +152,8 @@ class DefectLocation:
     site_index: int | None
     neighbor_indices: tuple[int, ...]
     species: str | None = None  # for substitutionals: the substituent species
+    sites: tuple[np.ndarray, ...] = ()  # the missing atoms of a vacancy or divacancy (fractional)
+    site_species: tuple[str, ...] = ()  # ... and the element of each
 
 
 def _local_metrics(structure: Structure) -> tuple[np.ndarray, float, np.ndarray]:
@@ -188,16 +201,16 @@ def _periodic_mean(fracs: np.ndarray) -> np.ndarray:
     return fracs[0] + disp.mean(axis=0)
 
 
-def _cluster_centroid(fracs: np.ndarray, lattice: np.ndarray) -> np.ndarray:
-    """Fractional centroid of a bonded cluster, safe across cell edges.
+def _unwrap_cluster(fracs: np.ndarray, lattice: np.ndarray) -> np.ndarray:
+    """Fractional coordinates of a bonded cluster's members at one consistent periodic image each.
 
     The cluster is unwrapped breadth-first: start from the first
     member, then repeatedly place the remaining member whose closest
     periodic image to the unwrapped set is nearest (in Cartesian
     distance). Bonded members sit within one bond length of the
-    cluster, so that image is unambiguous, and the resulting Cartesian
-    mean does not mix up periodic images. Works for vacancy shells
-    that straddle a supercell boundary.
+    cluster, so that image is unambiguous. Works for vacancy shells
+    that straddle a supercell boundary. The members come back in their
+    order of placement.
     """
     placed = [fracs[0].copy()]
     remaining = list(range(1, len(fracs)))
@@ -212,8 +225,50 @@ def _cluster_centroid(fracs: np.ndarray, lattice: np.ndarray) -> np.ndarray:
                         best = (dist, j, cand)
         placed.append(best[2])
         remaining.remove(best[1])
-    cart = np.mean([q @ lattice for q in placed], axis=0)
+    return np.array(placed)
+
+
+def _cluster_centroid(fracs: np.ndarray, lattice: np.ndarray) -> np.ndarray:
+    """Fractional centroid of a bonded cluster, safe across cell edges (_unwrap_cluster): the Cartesian mean
+    does not mix up periodic images."""
+    cart = np.mean(_unwrap_cluster(fracs, lattice) @ lattice, axis=0)
     return np.linalg.solve(lattice.T, cart)
+
+
+def _divacancy_sites(fracs: np.ndarray, lattice: np.ndarray, bond: float) -> tuple[np.ndarray, np.ndarray]:
+    """The two missing atoms of a divacancy from the fractional coordinates of its shell (the surviving
+    neighbours of both), each in [0, 1).
+
+    The shell is elongated along the axis of the two missing atoms, so its principal axis splits it into
+    the neighbours of one and of the other. The sites sit ``bond`` (the lattice's bond length) apart along
+    the line through the two halves' centroids, about the shell's centroid: the lattice sites of the
+    missing atoms, also when the neighbours have relaxed.
+    """
+    cart = _unwrap_cluster(fracs, lattice) @ lattice
+    centre = cart.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(cart - centre)
+    side = (cart - centre) @ vt[0] > 0
+    axis = cart[side].mean(axis=0) - cart[~side].mean(axis=0)
+    axis /= np.linalg.norm(axis)
+    return tuple(np.linalg.solve(lattice.T, centre + sign * 0.5 * bond * axis) % 1.0 for sign in (1.0, -1.0))
+
+
+OCCUPIED_SITE = 0.5  # find_defect: a vacancy site with an atom within this many bond lengths is occupied
+SITE_SHELL = 1.5  # ... and its shell atoms (whose bonding partners name its element) within this many
+
+
+def _missing_species(site: np.ndarray, shell: list[int], structure: Structure, bonded: dict[str, Counter],
+                     bond: float) -> str:
+    """The element of the atom missing at ``site`` (fractional): the one the atoms of the shell around it bond to
+    most in the host (``bonded``: per element, its atoms' neighbour elements counted). Si next to the C around
+    a silicon vacancy in SiC, C in diamond. The shell atoms within SITE_SHELL bond lengths of the site vote (in
+    a divacancy, those of this site); with none that close, the whole shell does."""
+    near = [i for i in shell
+            if structure.lattice.get_all_distances(site, structure[i].frac_coords)[0, 0] <= SITE_SHELL * bond]
+    votes: Counter = Counter()
+    for i in near or shell:
+        votes.update(bonded[structure[i].specie.symbol])
+    return votes.most_common(1)[0][0]
 
 
 def find_defect(
@@ -268,6 +323,10 @@ def find_defect(
 
     neighbour_pool = sorted(set(sum(under_coord.values(), [])) - interstitial_sites)
     if neighbour_pool:
+        bonded: dict[str, Counter] = {}  # per element: the elements its atoms bond to
+        for s in structure:
+            bonded.setdefault(s.specie.symbol, Counter()).update(
+                n.specie.symbol for n in structure.get_neighbors(s, cutoff))
         # Neighbours of one defect are not all bonded to each other:
         # first-shell neighbours sit ~1.63 bond lengths apart, and a
         # divacancy's shell spans up to ~2 bond lengths. A wide reach
@@ -280,16 +339,24 @@ def find_defect(
             # mode_cn; an adjacent divacancy leaves 2*mode_cn - 2.
             deficit = sum(mode_cn_by_species[structure[i].specie.symbol] - cn[i] for i in cluster)
             defect_class = "divacancy" if deficit > max(mode_cn_by_species.values()) else "vacancy"
-            frac_centroid = _cluster_centroid(
-                np.array([structure[i].frac_coords for i in cluster]),
-                structure.lattice.matrix,
-            )
+            shell = np.array([structure[i].frac_coords for i in cluster])
+            frac_centroid = _cluster_centroid(shell, structure.lattice.matrix) % 1.0
+            bond = float(np.median(nn_dists))
+            if defect_class == "divacancy":
+                sites = _divacancy_sites(shell, structure.lattice.matrix, bond)
+            else:
+                sites = (frac_centroid,)
+            nearest = structure.lattice.get_all_distances(np.array(sites), structure.frac_coords).min(axis=1)
+            sites = tuple(s for s, d in zip(sites, nearest) if d > OCCUPIED_SITE * bond)
+            species = tuple(_missing_species(s, cluster, structure, bonded, bond) for s in sites)
             defects.append(
                 DefectLocation(
                     defect_class=defect_class,
-                    frac_coords=frac_centroid % 1.0,
+                    frac_coords=frac_centroid,
                     site_index=None,
                     neighbor_indices=tuple(cluster),
+                    sites=sites,
+                    site_species=species,
                 )
             )
 

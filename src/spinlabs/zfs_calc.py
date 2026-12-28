@@ -1,7 +1,8 @@
 """The ZFS of one SCF/ZFS run folder from its OUTCAR(s), by method (``spinlabs calc zfs``).
 
 AO: the folder's OUTCAR tensor as VASP reports it. UO: the same, with the defect-band spin correction
-(models.spin_correction_scale: x3/2 for S = 1, x2/3 for S = 3/2; S = NUPDOWN/2 from the INCAR).
+D_zz(FD) / D_zz(UO) from the full-decontamination ground state beside it (uo_spin_correction); without
+one only S = 1 has a default, x3/2 (models.spin_correction_scale; S = NUPDOWN/2 from the INCAR).
 full_decont: the ms_*/OUTCAR tensors of its spin sublevels combined into the decontaminated tensor
 (Biktagirov; ZFSTensor.decontaminated), S from the high-spin sublevel's name.
 """
@@ -12,8 +13,16 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from spinlabs.methods import METHODS, normalize_calc_method
-from spinlabs.models import ZFSTensor, apply_spin_correction, spin_correction_scale
+import numpy as np
+
+from spinlabs.methods import HSE_SUFFIX, METHODS, ground_state_dir, normalize_calc_method
+from spinlabs.models import (
+    DEFAULT_CORRECTION_SOURCE,
+    ZFSTensor,
+    apply_spin_correction,
+    fd_spin_correction_scale,
+    spin_correction_scale,
+)
 from spinlabs.parsers import parse_outcar_zfs
 
 # folder names the ground-state ZFS runs have (spinlabs init zfs): each method's, its legacy and its HSE06 one
@@ -110,12 +119,58 @@ def compute_zfs(folder: str | Path, method: str | None = None) -> ZFSResult:
     spin = _spin_from_incar(folder)
     if not METHODS[key].spin_corrected:
         return ZFSResult(folder, key, spin, raw, parts={"OUTCAR": raw})
+    correction = uo_spin_correction(folder.parent, raw, spin, hse=folder.name.endswith(HSE_SUFFIX))
     notes = []
-    if spin is None:
-        notes.append("no NUPDOWN in the INCAR: S = 1 assumed for the spin correction")
-    scale = spin_correction_scale(spin)
-    notes.append(f"defect-band spin correction x{scale:.4g} (S = {spin if spin is not None else 1:g})")
-    return ZFSResult(folder, key, spin, apply_spin_correction(raw, scale), parts={"OUTCAR": raw}, notes=notes)
+    parts = {"OUTCAR": raw}
+    if correction.fd is not None:
+        parts[correction.fd.folder.name] = correction.fd.tensor
+        notes.append(f"defect-band spin correction x{correction.scale:.4g} = D_zz(FD) / D_zz(UO), "
+                     f"FD from {correction.source}")
+    else:
+        if spin is None:
+            notes.append("no NUPDOWN in the INCAR: S = 1 assumed for the spin correction")
+        notes.append(f"defect-band spin correction x{correction.scale:.4g} (default for S = "
+                     f"{spin if spin is not None else 1:g}; no full-decontamination ground state beside it)")
+    return ZFSResult(folder, key, correction.spin, apply_spin_correction(raw, correction.scale), parts=parts,
+                     notes=notes)
+
+
+@dataclass
+class SpinCorrection:
+    """The UO correction factor of a defect: ``scale``, its ``source`` (the FD ground-state folder or
+    models.DEFAULT_CORRECTION_SOURCE), the spin and, when it came from one, the FD ground state ``fd``."""
+
+    scale: float
+    source: str
+    spin: float | None
+    fd: ZFSResult | None = None
+
+
+def fd_ground_state(defect_folder: str | Path, hse: bool = False) -> ZFSResult | None:
+    """The full-decontamination ground state <defect>/ZFS_full (HSE06: ZFS_FD_HSE), None when the folder
+    has no ms_* sublevel folders. ValueError when its sublevels are incomplete or unfinished."""
+    folder = ground_state_dir(Path(defect_folder), "full_decont", hse=hse)
+    if not _sublevel_folders(folder):
+        return None
+    return _decontaminated(folder.resolve())
+
+
+def uo_spin_correction(defect_folder: str | Path, uo: ZFSTensor, spin: float | None,
+                       hse: bool = False) -> SpinCorrection:
+    """The defect-band correction of a defect's UO tensors: D_zz(FD) / D_zz(UO) of its ground state.
+
+    ``uo`` the UO ground-state tensor as VASP reports it, ``spin`` S from NUPDOWN (None if unknown).
+    With a full-decontamination ground state in ``defect_folder`` (fd_ground_state) the factor is its
+    ratio, and its spin must match ``spin``; without one the default of the spin
+    (models.spin_correction_scale), which raises for any S but 1.
+    """
+    fd = fd_ground_state(defect_folder, hse=hse)
+    if fd is None:
+        return SpinCorrection(spin_correction_scale(spin), DEFAULT_CORRECTION_SOURCE, spin)
+    if spin is not None and not np.isclose(spin, fd.spin):
+        raise ValueError(f"{fd.folder}: the full-decontamination ground state is S = {fd.spin:g}, "
+                         f"NUPDOWN says S = {spin:g}")
+    return SpinCorrection(fd_spin_correction_scale(fd.tensor, uo), str(fd.folder), fd.spin, fd)
 
 
 def _decontaminated(folder: Path) -> ZFSResult:
