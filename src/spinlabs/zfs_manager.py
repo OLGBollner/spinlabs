@@ -336,8 +336,9 @@ class ZFSManager:
                     rotated = eigen_rot_t @ tensor @ eigen_rot if self.eigen_rotation is not None else tensor
                     enriched["tensor"] = rotated
                     # When phonon data is available, always update symmetry/pert/ipr
-                    # so that mode-dependent SI displacements q_i = q0 * sqrt(2*omega/hbar)
-                    # are used for derivatives instead of a raw pert_scale.
+                    # so that mode-dependent SI displacements q_i = q0 * w_i * sqrt(2*omega/hbar)
+                    # are used for derivatives instead of a raw pert_scale (w_i by the displacement
+                    # convention, see PhononSpectrum.get_phonon_pert).
                     if phonon_pert is not None:
                         if phonon_pert.get("sym") is not None and sp < len(phonon_pert["sym"]):
                             enriched["symmetry"] = phonon_pert["sym"][sp]

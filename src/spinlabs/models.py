@@ -537,9 +537,12 @@ class PhononSpectrum:
     def infer_original_indices(self, raw_perturbations: dict[int, float], tol_rel: float = 0.05) -> bool:
         """
         Legacy fallback: reconstructs original_indices by matching raw perturbation
-        amplitudes to phonon frequencies. Since q = q0 * sqrt(2*omega/hbar), the
-        perturbation amplitude squared is proportional to the mode frequency, so a
-        rank matching (sorted pert^2 vs sorted frequency) recovers the mapping.
+        amplitudes to phonon frequencies. For mass-weighted runs q = q0 * sqrt(2*omega/hbar),
+        so the perturbation amplitude squared is proportional to the mode frequency and a
+        rank matching (sorted pert^2 vs sorted frequency) recovers the mapping. Normalized
+        and unweighted runs carry a per-mode factor w_k (q = q0 * w_k * sqrt(2*omega/hbar),
+        see get_phonon_pert), so pert^2 is proportional to omega * w_k^2 and the matching
+        may fail or mismatch modes on such data.
 
         Only runs when the raw index set clearly exceeds this spectrum's modes
         (i.e. the phonon file dropped modes without recording which). Returns True
