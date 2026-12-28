@@ -113,11 +113,18 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
         help="Perturbation scale(s) to package. Default: every pert_* folder found.",
     )
     parser.add_argument(
-        "--central",
-        action="store_true",
-        help="Central differences: package each first_order/pert_<p> with its first_order/pert_-<p> runs "
-        "(stored as first_order_minus), for (D(Q) - D(-Q))/2Q and (D(Q) + D(-Q) - 2 D0)/Q^2. Second-order "
-        "trees are not packaged with them (central and forward differences cannot be mixed).",
+        "--differences",
+        choices=DIFFERENCES,
+        default="auto",
+        help="Finite-difference scheme, per defect folder, method and step. central: each first_order/pert_<p> "
+        "with its first_order/pert_-<p> runs (stored as first_order_minus), for (D(Q) - D(-Q))/2Q and "
+        "(D(Q) + D(-Q) - 2 D0)/Q^2; second-order trees are not packaged with them (central and forward "
+        "differences cannot be mixed). forward: first_order/pert_<p> and second_order/pert_<p>. auto (default): "
+        "central for a step whose -Q tree (first_order/pert_-<p>/<method>) exists, forward for the others.",
+    )
+    parser.add_argument(
+        "--central", dest="differences", action="store_const", const="central",
+        help="Same as --differences central.",
     )
     parser.add_argument(
         "--method",
@@ -174,6 +181,17 @@ def build_package_parser(parser: argparse.ArgumentParser) -> None:
 
 
 _ORDER_DIRS = {"first": "first_order", "second": "second_order"}
+DIFFERENCES = ("auto", "central", "forward")
+
+
+def _differences(args: argparse.Namespace) -> str:
+    """The --differences mode (auto, central, forward); a bare ``central`` attribute (True) means central."""
+    mode = getattr(args, "differences", None)
+    if mode is None:
+        mode = "central" if getattr(args, "central", False) else "auto"
+    if mode not in DIFFERENCES:
+        raise SystemExit(f"unknown --differences {mode!r} (expected {', '.join(DIFFERENCES)})")
+    return mode
 def _methods_for(defect_folder: Path, requested: list[str] | None, functional: str | None = None) -> list[tuple[str, bool]]:
     """(method, hse) pairs to package: the requested methods, else every one the defect has a tree for (its
     basis folder under the new or a legacy name, or its HSE06 basis METHODS[...].hse_basis). ``functional`` (pbe, hse)
@@ -392,8 +410,8 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
     unknown = [o for o in orders if o not in _ORDER_DIRS]
     if unknown:
         raise SystemExit(f"Unknown order(s): {', '.join(unknown)} (expected 'first' and/or 'second')")
-    central = getattr(args, "central", False)
-    if central:
+    mode = _differences(args)
+    if mode == "central":
         if "first" not in orders:
             raise SystemExit("--central packages first-order runs at +p and -p; --orders must include first")
         if "second" in orders:
@@ -413,11 +431,13 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
             LOGGER.warning(f"{defect_folder.name}: no {order} order folder ({order_root}); {order} order skipped")
             return {}
         perts = {}
-        for pert_dir in sorted(order_root.glob("pert_*")):
-            pert_scale = float(pert_dir.name.split("_")[1])
+        found = {float(d.name.split("_")[1]): d for d in sorted(order_root.glob("pert_*"))}
+        for pert_scale, pert_dir in found.items():
             if args.pert is not None and pert_scale not in args.pert:
                 continue
-            if central and pert_scale < 0:  # the -p partner of a +p dataset, not one of its own
+            # the -p partner of a +p dataset, not one of its own (auto: when the +p folder is there)
+            if pert_scale < 0 and (mode == "central" or (mode == "auto" and order == "first" and any(
+                    np.isclose(-pert_scale, p) for p in found))):
                 continue
             perts[pert_scale] = pert_dir
         return perts
@@ -448,8 +468,23 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
         if not pert_scales:
             LOGGER.warning(f"{defect_folder.name} {label}: no perturbation data found; skipped")
             continue
+        def is_central(pert_scale: float, calc_method=calc_method, hse=hse, datasets=datasets) -> bool:
+            """Whether step pert_scale is packaged as central differences (--differences; auto: its -Q tree)."""
+            if mode != "auto":
+                return mode == "central"
+            minus = _minus_folder(pert_scale) if pert_scale > 0 else None
+            return (pert_scale in datasets.get("first", {}) and minus is not None
+                    and basis_dir(minus, calc_method, hse=hse).is_dir())
+
+        if mode == "auto":
+            for p in pert_scales:
+                scheme = ("central (with its -Q tree)" if is_central(p) else "forward")
+                skipped = " (its second-order tree is not packaged)" if is_central(p) and p in datasets.get(
+                    "second", {}) else ""
+                LOGGER.info(f"{label} pert {p:g}: {scheme} differences{skipped}")
         if calc_method == "full_decont":
-            found.extend(_scan_decont(defect_folder, datasets, orders, pert_scales, central, _minus_folder, hse=hse))
+            found.extend(_scan_decont(defect_folder, datasets, orders, pert_scales, is_central, _minus_folder,
+                                      hse=hse))
             continue
         ground = _ground_state_settings(defect_folder, calc_method, hse=hse)
         for pert_scale in pert_scales:
@@ -458,8 +493,9 @@ def _scan_raw(args: argparse.Namespace, defect_folder: Path, methods: list[tuple
             weighting: set[bool] = set()
             phonons: set[Path] = set()
             bases = [ground_state_dir(defect_folder, calc_method, hse=hse)]
+            central = is_central(pert_scale)
             for o in orders:
-                if pert_scale not in datasets[o]:
+                if pert_scale not in datasets[o] or (central and o == "second"):
                     continue
                 data = parse_zfs_simulation_dataset(
                     sim_folder=datasets[o][pert_scale], order=_ORDER_NUM[o], calc_method=method, verbose=True,
@@ -545,10 +581,11 @@ def _note_tree(basis: Path, key: str, trees: dict, weighting: set, phonons: set 
 
 def _scan_decont(
     defect_folder: Path, datasets: dict[str, dict[float, Path]], orders: list[str], pert_scales: list[float],
-    central: bool, minus_folder, hse: bool = False,
+    is_central, minus_folder, hse: bool = False,
 ) -> list[_Scanned]:
     """The full-decontamination sets of one defect: per pert scale one RawZFSData per spin sublevel
-    (``hse``: the HSE06 trees FD_HSE with their ground state ZFS_FD_HSE)."""
+    (``hse``: the HSE06 trees FD_HSE with their ground state ZFS_FD_HSE). ``is_central(pert_scale)``: whether
+    the step is packaged as central differences (with its -Q tree, without the second order)."""
     defect, cell_size = split_defect_folder_name(defect_folder.name)
     ground = _ground_state_settings(defect_folder, "full_decont", hse=hse)
     functional = FUNCTIONAL_HSE if hse else FUNCTIONAL_PBE
@@ -568,10 +605,12 @@ def _scan_decont(
                 raise ValueError(f"the trees have different spin sublevels: {sorted(sets)} vs {sorted(parsed)}")
             return {lv: sets[lv].combine(parsed[lv]) for lv in sets}
 
+        central = is_central(pert_scale)
         try:
             for o in orders:
                 folder = datasets[o].get(pert_scale)
-                if folder is None or not basis_dir(folder, "full_decont", hse=hse).is_dir():
+                if folder is None or not basis_dir(folder, "full_decont", hse=hse).is_dir() or (
+                        central and o == "second"):
                     continue
                 sets = merge(sets, parse_decont_dataset(folder, order=_ORDER_NUM[o], verbose=True, hse=hse))
                 bases.append(basis_dir(folder, "full_decont", hse=hse))
