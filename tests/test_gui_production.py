@@ -198,7 +198,7 @@ def test_t2_details_name_the_zero_gap_share_and_the_double_quantum_case(session)
 
 
 def test_ipr_range_settings_and_cache_keys():
-    assert Settings().ipr_range is None and Settings().coupling_key() == ("sqrt", Settings().mirror_projection)
+    assert Settings().ipr_range is None and Settings().coupling_key() == ("sqrt-bg", Settings().mirror_projection)
     low_only, both = Settings(ipr_min=0.01), Settings(ipr_min=0.01, ipr_max=0.2)
     assert low_only.ipr_range == (0.01, np.inf) and both.ipr_range == (0.01, 0.2)
     keys = {s.coupling_key() for s in (Settings(), low_only, both, Settings(ipr_max=0.2))}
@@ -611,7 +611,7 @@ def test_several_pair_treatments_share_the_entry_colour_and_differ_in_style(sess
     lines = fig.axes[0].lines
     assert [line.get_color() for line in lines] == ["#1f77b4"] * 2
     assert [line.get_linestyle() for line in lines] == ["-", "--"]
-    assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()] == ["A, sqrt", "A, computed"]
+    assert [t.get_text() for t in fig.axes[0].get_legend().get_texts()] == ["A, sqrt-bg", "A, computed"]
     # one treatment (None): drawn as before, solid and unnamed
     fig = pplots.build_spectral_figure([("A", "#1f77b4", spectra[0][2], None)], ["d1"], SETTINGS.sigma)
     assert fig.axes[0].lines[0].get_linestyle() == "-" and fig.axes[0].get_legend().get_texts()[0].get_text() == "A"

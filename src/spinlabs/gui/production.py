@@ -419,7 +419,7 @@ def experiment_t1(series: list[ExperimentSeries], which: str) -> list[tuple[Expe
 class Settings:
     """What the couplings and rates of a comparison are computed with (production defaults)."""
 
-    pairs: str = "sqrt"
+    pairs: str = "sqrt-bg"  # the paper's production pair treatment (pipeline.PAIR_MODES)
     mirror_projection: bool = pipeline.PRODUCTION_COUPLING_OPTIONS["mirror_projection"]
     direct: str = pipeline.PRODUCTION_DIRECT
     sigma: float = pipeline.DEFAULT_SIGMA_MEV
@@ -1001,6 +1001,27 @@ class ProductionSession:
                 d_shift_mhz=np.asarray(d["d_shift_mhz"], dtype=float), d_zero_point_mhz=float(d["d_zero_point_mhz"]),
                 d_unsigned=int(d["d_unsigned"]),
             )
+
+    def compute_lines(self, settings: Settings) -> dict:
+        """J2 on the energy-conservation line of each channel's transition (rate_direction: d1 and d2), as the
+        two-phonon rate integrates it (TransitionRate.get_line_spectral_density, with the same couplings, pair
+        treatment, sigma, field and zero-gap rule as :meth:`compute_rates`): {channel: (omega, density, gap,
+        spin factor, direction)}. TransitionRate.two_phonon_integrand of a line at T, summed times the grid
+        spacing, is that transition's two-phonon rate at T."""
+        c = self.get("couplings", settings)
+        calculator = TransitionRate(self.rate_couplings(c))
+        calculator.b_field_mt = float(settings.b_field_mt)
+        calculator.data_2ph = calculator.data
+        lines = calculator.get_line_spectral_density(settings.sigma, degenerate_groups=self._rate_groups(c, settings))
+        out = {}
+        for channel in ("d1", "d2"):
+            direction = rate_direction(c.spin, channel)
+            omega, density, gap, factor = lines[direction]
+            if omega is None:
+                continue
+            out[channel] = (np.asarray(omega, dtype=float), np.asarray(density, dtype=float), float(gap),
+                            float(factor), direction)
+        return out
 
     def compute_t2(self, settings: Settings, which: str) -> tuple[pipeline.T2Series, np.ndarray | None]:
         """The phonon-limited T2 of the coherence ``which`` (pipeline.T2_COHERENCES) from the production processes

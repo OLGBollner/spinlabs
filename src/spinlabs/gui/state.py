@@ -53,6 +53,10 @@ class GuiState:
     paper_figures: bool = True
     # phonon viewer tabs (spinlabs.gui.phonon_viewer.PhononViewerTab.state): the package, ticked modes, options
     phonon_viewers: list[dict] = field(default_factory=list)
+    # temperature tabs (spinlabs.gui.thermal.ThermalTab.state): the package, T, pair treatment, display options
+    thermal_tabs: list[dict] = field(default_factory=list)
+    # Data tab: the list's height (px, where the divider between it and the actions was dragged; None: the default)
+    data_list_height: int | None = None
 
 
 def load_state(path: Path | None = None) -> GuiState:
@@ -85,6 +89,10 @@ def load_state(path: Path | None = None) -> GuiState:
         experiment_dir=raw.get("experiment_dir") if isinstance(raw.get("experiment_dir"), str) else None,
         paper_figures=bool(raw.get("paper_figures", True)),
         phonon_viewers=[v for v in raw.get("phonon_viewers") or [] if isinstance(v, dict) and v.get("key") and v.get("path")],
+        thermal_tabs=[v for v in raw.get("thermal_tabs") or []
+                      if isinstance(v, dict) and v.get("key") and (v.get("paths") or v.get("path"))],
+        data_list_height=(int(raw["data_list_height"]) if isinstance(raw.get("data_list_height"), (int, float))
+                          and raw["data_list_height"] > 0 else None),
     )
 
 

@@ -479,7 +479,6 @@ class TransitionRate:
         """
         if self.data is None:
             raise ValueError("Data not loaded. Please call load_data() first.")
-        prefactor = 4 * np.pi / (Cn.hbar / CONSTANTS["meV2J"])
         two = self.transition_rate["two_phonon"]
         two.clear()
         for rate_key, line in lines.items():
@@ -489,10 +488,21 @@ class TransitionRate:
                 two[rate_key] = 0.0
                 continue
             res = omega[1] - omega[0]
-            emitted = omega - gap
-            ok = (omega > 0) & (emitted > 0)
-            bose = self._bose_grid(omega[ok], T) * (self._bose_grid(emitted[ok], T) + 1)
-            two[rate_key] = prefactor * res * float(np.sum(density[ok] * bose)) * factor
+            two[rate_key] = res * float(np.sum(self.two_phonon_integrand(omega, density, gap, T, factor)))
+
+    @classmethod
+    def two_phonon_integrand(cls, omega, density, gap: float, T: float, factor: float = 1.0) -> np.ndarray:
+        """The two-phonon (Raman) rate's integrand on a line of get_line_spectral_density, per meV of the absorbed
+        phonon's energy w (1/s/meV): 4 pi / hbar * F * J2(w, w - gap) n(w) (n(w - gap) + 1), 0 where w or the
+        emitted w - gap is not positive. Its sum times the grid spacing is the rate (compute_two_phonon_rates)."""
+        omega = np.asarray(omega, dtype=float)
+        density = np.asarray(density, dtype=float)
+        emitted = omega - gap
+        ok = (omega > 0) & (emitted > 0)
+        out = np.zeros_like(density)
+        bose = cls._bose_grid(omega[ok], T) * (cls._bose_grid(emitted[ok], T) + 1)
+        out[ok] = 4 * np.pi / (Cn.hbar / CONSTANTS["meV2J"]) * factor * density[ok] * bose
+        return out
 
     # Pure dephasing (T2)
     def dephasing_lines(self, sigma: float, res: float | None = None, degenerate_groups=None,
